@@ -76,7 +76,7 @@ static void WAToggleAIAssistant(id self, SEL _cmd, uintptr_t arg) {
     if (arg == 0 || arg == 1) {
         on = (BOOL)arg;
     } else {
-        id obj = (id)arg;
+        id obj = (__bridge id)(void *)arg;
         if ([obj isKindOfClass:[NSNumber class]]) on = [obj boolValue];
         else if ([obj isKindOfClass:[UISwitch class]]) on = [(UISwitch *)obj isOn];
     }

@@ -7,7 +7,8 @@ assert files, 'no source files'
 
 bad = ['jailbreak', 'JailBreak', 'Cydia', 'Substrate', '%hook', 'MSHook', 'HBLog']
 needles = ['AsyncOnAddMsg:MsgWrap:', 'AddMsg:MsgWrap:', 'GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:',
-           'ChatRoomInfoViewController', 'ContactInfoViewController',
+           'ChatRoomInfoViewController', 'ContactInfoViewController', 'WCPluginsMgr',
+           'registerControllerWithTitle:version:controller:',
            'switchCellForSel:target:title:on:', 'reloadTableData', 'chat/completions',
            'constructor', 'AI 助手', 'API Key', '人设', '聊天总结', '测试 API 连通性', '启用 AI 助手']
 

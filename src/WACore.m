@@ -320,10 +320,31 @@ NSString *WAFindCurrentChatSession(void) {
 
 @end
 
+static void WARegisterInPluginCenter(void) {
+    Class mgrCls = objc_getClass("WCPluginsMgr");
+    if (!mgrCls) {
+        WA_LOG(@"未找到插件收纳管理类，跳过注册");
+        return;
+    }
+    id mgr = [mgrCls performSelector:@selector(sharedInstance)];
+    SEL regSel = @selector(registerControllerWithTitle:version:controller:);
+    if (mgr && [mgr respondsToSelector:regSel]) {
+        ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
+            (mgr, regSel, @"WeChat AI 助手", @"1.1", @"WASettingsViewController");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.1");
+    } else {
+        WA_LOG(@"插件收纳管理类未就绪，跳过注册");
+    }
+}
+
 __attribute__((constructor)) static void WAEntry(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         WA_LOG(@"启动，注入微信进程");
         [[WACore shared] installHooks];
+        // 延迟到插件收纳模块初始化完成后再注册入口
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            WARegisterInPluginCenter();
+        });
     });
 }
