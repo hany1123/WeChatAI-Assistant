@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#include <time.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 

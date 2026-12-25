@@ -124,6 +124,10 @@ NSString *WAFindCurrentChatSession(void) {
     return [WAHistory.shared selfWxid];
 }
 
+- (NSString *)currentChatSession {
+    return WAFindCurrentChatSession();
+}
+
 - (void)installHooks {
     Class msgMgr = objc_getClass("CMessageMgr");
     WAInstallHook(msgMgr, @selector(AsyncOnAddMsg:MsgWrap:), (IMP)WAAsyncOnAddMsg, &gOrigAsyncOnAddMsg);
@@ -211,7 +215,7 @@ NSString *WAFindCurrentChatSession(void) {
         return;
     }
 
-    if (!cfg.autoReplyEnabled || !cfg.apiKey.length && [cfg.baseURL containsString:@"api."]) return;
+    if (!cfg.autoReplyEnabled || (!cfg.apiKey.length && [cfg.baseURL containsString:@"api."])) return;
     if (![cfg isSessionAllowed:session]) return;
     if (isGroup && !cfg.allowGroups) return;
     if (isGroup && cfg.onlyWhenMentioned && ![self isMentionedMe:wrap]) return;
@@ -258,7 +262,8 @@ NSString *WAFindCurrentChatSession(void) {
         id sessionMgr = [center performSelector:@selector(getService:) withObject:objc_getClass("MMNewSessionMgr")];
         unsigned int ts = (unsigned int)time(NULL);
         if (sessionMgr && [sessionMgr respondsToSelector:@selector(GenSendMsgTime)]) {
-            ts = (unsigned int)[sessionMgr performSelector:@selector(GenSendMsgTime)];
+            id gen = [sessionMgr performSelector:@selector(GenSendMsgTime)];
+            if ([gen isKindOfClass:[NSNumber class]]) ts = [gen unsignedIntValue];
         }
         [wrap setM_uiCreateTime:ts];
         [wrap setM_uiStatus:1];
