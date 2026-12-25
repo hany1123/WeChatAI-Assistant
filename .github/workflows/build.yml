@@ -12,7 +12,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -55,7 +55,6 @@ jobs:
           if-no-files-found: error
 
       - name: Dump base64 fallback
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dump_b64 == 'true' }}
         run: |
           echo "=== WAAI_BASE64_BEGIN ==="
           base64 -i out/WeChatAI.dylib | fold -w 76
