@@ -5,7 +5,7 @@ REQUIRED = [
     b'AsyncOnAddMsg:MsgWrap:', b'AddMsg:MsgWrap:', b'GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:',
     b'GetMsgByCreateTime', b'MMServiceCenter', b'CMessageMgr', b'CMessageWrap',
     b'WCPluginsMgr', b'registerControllerWithTitle:version:controller:',
-    b'switchCellForSel:target:title:on:', b'm_tableViewInfo', b'WADiagLog', b'whitelistMode',
+    b'switchCellForSel:target:title:on:', b'm_tableViewInfo', b'WeChatAI/diag.txt', b'whitelistMode',
     b'reloadTableData', b'chat/completions', b'Authorization', b'choices',
     'AI'.encode('utf-16-le'), 'API'.encode('utf-16-le'), '人设'.encode('utf-16-le'),
     '聊天总结'.encode('utf-16-le'), '白名单会话'.encode('utf-16-le'),
