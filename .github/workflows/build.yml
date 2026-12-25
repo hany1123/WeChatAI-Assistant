@@ -47,6 +47,7 @@ jobs:
           shasum -a 256 out/WeChatAI.dylib
 
       - name: Upload dylib
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: WeChatAI-dylib
