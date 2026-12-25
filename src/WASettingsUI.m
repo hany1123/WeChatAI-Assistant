@@ -50,8 +50,9 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
             SEL cellSel = @selector(normalCellForSel:target:title:accessoryType:);
             Class cellCls = WAFindClassRespondingTo(cellSel);
             if (secCls && cellCls) {
-                id section = secSel == @selector(sectionInfoDefaut) ?
-                    [secCls performSelector:secSel] : [secCls performSelector:secSel withObject:@"AI 助手"];
+                id section = (secSel == @selector(sectionInfoDefaut)) ?
+                    ((id (*)(id, SEL))objc_msgSend)(secCls, secSel) :
+                    ((id (*)(id, SEL, id))objc_msgSend)(secCls, secSel, @"AI 助手");
                 id cell = ((id (*)(id, SEL, SEL, id, NSString *, NSInteger))objc_msgSend)
                     (cellCls, cellSel, openSel, settingsVC, @"AI 助手", 1);
                 if (section && cell && [section respondsToSelector:@selector(addCell:)]) {
@@ -256,24 +257,37 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 
     if (indexPath.section == 0) {
         switch (indexPath.row) {
-            case 0: toggle(@"启用插件", c.enabled, ^(BOOL v){ c.enabled = v; }); break;
-            case 1: editText(@"API 地址", c.baseURL, NO, ^(NSString *s){ c.baseURL = s; }); break;
-            case 2: editText(@"API Key", c.apiKey, YES, ^(NSString *s){ c.apiKey = s; }); break;
-            case 3: editText(@"模型名称", c.model, NO, ^(NSString *s){ c.model = s; }); break;
-            case 4: editNumber(@"温度 (0~2)", c.temperature, ^(double v){ c.temperature = MIN(MAX(v, 0), 2); }); break;
-            case 5: editNumber(@"最大 Token", c.maxTokens, ^(double v){ c.maxTokens = (NSInteger)MAX(64, v); }); break;
-            case 6: editNumber(@"请求超时(秒)", c.timeout, ^(double v){ c.timeout = MAX(10, v); }); break;
+            case 0: { toggle(@"启用插件", c.enabled, ^(BOOL v){ c.enabled = v; });
+            } break;
+            case 1: { editText(@"API 地址", c.baseURL, NO, ^(NSString *s){ c.baseURL = s; });
+            } break;
+            case 2: { editText(@"API Key", c.apiKey, YES, ^(NSString *s){ c.apiKey = s; });
+            } break;
+            case 3: { editText(@"模型名称", c.model, NO, ^(NSString *s){ c.model = s; });
+            } break;
+            case 4: { editNumber(@"温度 (0~2)", c.temperature, ^(double v){ c.temperature = MIN(MAX(v, 0), 2); });
+            } break;
+            case 5: { editNumber(@"最大 Token", c.maxTokens, ^(double v){ c.maxTokens = (NSInteger)MAX(64, v); });
+            } break;
+            case 6: { editNumber(@"请求超时(秒)", c.timeout, ^(double v){ c.timeout = MAX(10, v); });
+            } break;
         }
         return;
     }
     if (indexPath.section == 1) {
         switch (indexPath.row) {
-            case 0: toggle(@"启用自动回复", c.autoReplyEnabled, ^(BOOL v){ c.autoReplyEnabled = v; }); break;
-            case 1: toggle(@"允许群聊回复", c.allowGroups, ^(BOOL v){ c.allowGroups = v; }); break;
-            case 2: toggle(@"群聊仅 @我 时回复", c.onlyWhenMentioned, ^(BOOL v){ c.onlyWhenMentioned = v; }); break;
-            case 3: editNumber(@"回复延迟(秒)", c.replyDelaySeconds, ^(double v){ c.replyDelaySeconds = MAX(0, v); }); break;
-            case 4: editNumber(@"冷却时间(秒)", c.cooldownSeconds, ^(double v){ c.cooldownSeconds = MAX(0, v); }); break;
-            case 5: editNumber(@"回复最大长度", c.replyMaxLength, ^(double v){ c.replyMaxLength = (NSInteger)MAX(0, v); }); break;
+            case 0: { toggle(@"启用自动回复", c.autoReplyEnabled, ^(BOOL v){ c.autoReplyEnabled = v; });
+            } break;
+            case 1: { toggle(@"允许群聊回复", c.allowGroups, ^(BOOL v){ c.allowGroups = v; });
+            } break;
+            case 2: { toggle(@"群聊仅 @我 时回复", c.onlyWhenMentioned, ^(BOOL v){ c.onlyWhenMentioned = v; });
+            } break;
+            case 3: { editNumber(@"回复延迟(秒)", c.replyDelaySeconds, ^(double v){ c.replyDelaySeconds = MAX(0, v); });
+            } break;
+            case 4: { editNumber(@"冷却时间(秒)", c.cooldownSeconds, ^(double v){ c.cooldownSeconds = MAX(0, v); });
+            } break;
+            case 5: { editNumber(@"回复最大长度", c.replyMaxLength, ^(double v){ c.replyMaxLength = (NSInteger)MAX(0, v); });
+            } break;
             case 6: {
                 NSMutableString *msg = [NSMutableString stringWithString:@"每行一个会话 ID（wxid_xxx 或 群id@chatroom）\n当前：\n"];
                 for (NSString *s in c.allowedSessions) [msg appendFormat:@"%@\n", s];
@@ -287,14 +301,17 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
                 });
                 break;
             }
-            case 7: editText(@"触发关键词（逗号分隔，留空=全部）", [c.keywords componentsJoinedByString:@","], NO, ^(NSString *s) {
-                NSMutableArray *arr = [NSMutableArray array];
-                for (NSString *t in [s componentsSeparatedByString:@","]) {
-                    NSString *k = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-                    if (k.length) [arr addObject:k];
-                }
-                c.keywords = arr;
-            }); break;
+            case 7: {
+                editText(@"触发关键词（逗号分隔，留空=全部）", [c.keywords componentsJoinedByString:@","], NO, ^(NSString *s) {
+                    NSMutableArray *arr = [NSMutableArray array];
+                    for (NSString *t in [s componentsSeparatedByString:@","]) {
+                        NSString *k = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                        if (k.length) [arr addObject:k];
+                    }
+                    c.keywords = arr;
+                });
+                break;
+            }
         }
         return;
     }
@@ -364,13 +381,20 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     }
     if (indexPath.section == 3) {
         switch (indexPath.row) {
-            case 0: editNumber(@"上下文历史条数", c.historyMaxMessages, ^(double v){ c.historyMaxMessages = (NSInteger)MAX(4, v); }); break;
-            case 1: toggle(@"从微信补拉历史", c.loadHistoryFromWeChat, ^(BOOL v){ c.loadHistoryFromWeChat = v; }); break;
-            case 2: toggle(@"启用聊天总结", c.summaryEnabled, ^(BOOL v){ c.summaryEnabled = v; }); break;
-            case 3: editText(@"总结触发词", c.summaryTrigger, NO, ^(NSString *s){ c.summaryTrigger = s; }); break;
-            case 4: editNumber(@"总结条数", c.summaryMessageCount, ^(double v){ c.summaryMessageCount = (NSInteger)MAX(5, v); }); break;
-            case 5: toggle(@"总结结果不发到群内（仅弹窗）", !c.summarySendToChat, ^(BOOL v){ c.summarySendToChat = !v; }); break;
-            case 6: editText(@"总结系统提示词", c.summarySystemPrompt, NO, ^(NSString *s){ c.summarySystemPrompt = s; }); break;
+            case 0: { editNumber(@"上下文历史条数", c.historyMaxMessages, ^(double v){ c.historyMaxMessages = (NSInteger)MAX(4, v); });
+            } break;
+            case 1: { toggle(@"从微信补拉历史", c.loadHistoryFromWeChat, ^(BOOL v){ c.loadHistoryFromWeChat = v; });
+            } break;
+            case 2: { toggle(@"启用聊天总结", c.summaryEnabled, ^(BOOL v){ c.summaryEnabled = v; });
+            } break;
+            case 3: { editText(@"总结触发词", c.summaryTrigger, NO, ^(NSString *s){ c.summaryTrigger = s; });
+            } break;
+            case 4: { editNumber(@"总结条数", c.summaryMessageCount, ^(double v){ c.summaryMessageCount = (NSInteger)MAX(5, v); });
+            } break;
+            case 5: { toggle(@"总结结果不发到群内（仅弹窗）", !c.summarySendToChat, ^(BOOL v){ c.summarySendToChat = !v; });
+            } break;
+            case 6: { editText(@"总结系统提示词", c.summarySystemPrompt, NO, ^(NSString *s){ c.summarySystemPrompt = s; });
+            } break;
         }
         return;
     }
