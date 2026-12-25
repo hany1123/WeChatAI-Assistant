@@ -57,8 +57,6 @@ jobs:
       - name: Dump base64 fallback
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.dump_b64 == 'true' }}
         run: |
-          base64 -i out/WeChatAI.dylib | tr -d '\n' > /tmp/wa_b64.txt
           echo "=== WAAI_BASE64_BEGIN ==="
-          cat /tmp/wa_b64.txt
-          echo ""
+          base64 -i out/WeChatAI.dylib | fold -w 76
           echo "=== WAAI_BASE64_END ==="
