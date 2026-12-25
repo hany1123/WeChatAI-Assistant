@@ -1,0 +1,41 @@
+import os, re, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, 'src')
+files = sorted(f for f in os.listdir(SRC) if f.endswith(('.m', '.h')))
+assert files, 'no source files'
+
+bad = ['jailbreak', 'JailBreak', 'Cydia', 'Substrate', '%hook', 'MSHook', 'HBLog']
+needles = ['AsyncOnAddMsg:MsgWrap:', 'AddMsg:MsgWrap:', 'GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:',
+           'NewSettingViewController', 'reloadTableData', 'chat/completions',
+           'constructor', 'AI 助手', 'API Key', '人设', '聊天总结']
+
+all_text = ''
+problems = []
+for f in files:
+    p = os.path.join(SRC, f)
+    s = open(p, 'r', encoding='utf-8').read()
+    all_text += s + '\n'
+    for w in bad:
+        if w in s: problems.append('%s: forbidden %s' % (f, w))
+    for ch, op, cl in [('{}', '{', '}'), ('()', '(', ')'), ('[]', '[', ']')]:
+        # strip strings/comments roughly
+        clean = re.sub(r'//[^\n]*|/\*[\s\S]*?\*/|@?"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', '', s)
+        if clean.count(op) != clean.count(cl):
+            problems.append('%s: unbalanced %s (%d vs %d)' % (f, ch, clean.count(op), clean.count(cl)))
+    for imp in re.findall(r'#import\s+"([^"]+)"', s):
+        if not os.path.exists(os.path.join(SRC, imp)):
+            problems.append('%s: missing import %s' % (f, imp))
+
+for n in needles:
+    if n not in all_text: problems.append('missing target: %s' % n)
+
+mk = open(os.path.join(ROOT, 'Makefile'), encoding='utf-8').read()
+assert 'WeChatAI_FILES = $(wildcard src/*.m)' in mk, 'Makefile must compile pure .m only'
+assert '@rpath/WeChatAI.dylib' in mk, 'Makefile install name missing'
+
+if problems:
+    print('SELFCHECK FAILED:')
+    for p in problems: print('  -', p)
+    sys.exit(1)
+print('selfcheck: %d files, %d targets, ALL PASS' % (len(files), len(needles)))

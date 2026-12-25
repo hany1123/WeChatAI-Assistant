@@ -1,0 +1,41 @@
+import struct, sys, re, hashlib
+
+BAD_WORDS = [b'jailbreak', b'JailBreak', b'Cydia', b'Substrate', b'MobileSubstrate']
+REQUIRED = [
+    b'AsyncOnAddMsg:MsgWrap:', b'AddMsg:MsgWrap:', b'GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:',
+    b'GetMsgByCreateTime', b'MMServiceCenter', b'CMessageMgr', b'CMessageWrap', b'NewSettingViewController',
+    b'reloadTableData', b'insertSection:At:', b'chat/completions', b'Authorization', b'choices',
+    'AI'.encode('utf-16-le'), 'API'.encode('utf-16-le'), '人设'.encode('utf-16-le'),
+    '聊天总结'.encode('utf-16-le'), '白名单会话'.encode('utf-16-le'),
+]
+
+def main(path):
+    d = open(path, 'rb').read()
+    magic, cputype = struct.unpack_from('<Ii', d, 0)
+    assert magic == 0xfeedfacf, 'not 64-bit Mach-O'
+    assert cputype == 0x100000c, 'not arm64'
+    off = 32
+    ncmds = struct.unpack_from('<I', d, 16)[0]
+    id_name = None
+    deps = []
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from('<II', d, off)
+        if cmd in (0xd, 0x18, 0x80000018, 0x8000001b):  # LC_ID_DYLIB / LC_LOAD_DYLIB variants
+            nameoff = struct.unpack_from('<I', d, off + 8)[0]
+            end = d.find(b'\0', off + nameoff)
+            s = d[off + nameoff:end].decode('utf-8', 'replace')
+            if cmd == 0xd: id_name = s
+            else: deps.append(s)
+        off += cmdsize
+    assert id_name == '@rpath/WeChatAI.dylib', 'install name unexpected: %r' % id_name
+    assert not any('CydiaSubstrate' in x or 'Substrate' in x for x in deps), 'substrate dependency found'
+    for w in BAD_WORDS:
+        assert w not in d, 'forbidden word found: %r' % w
+    for r in REQUIRED:
+        assert r in d, 'required target missing: %r' % r
+    print('Mach-O arm64 OK | install_name=%s | deps=%d | size=%d | sha256=%s' %
+          (id_name, len(deps), len(d), hashlib.sha256(d).hexdigest()))
+    print('verify_dylib: ALL PASS')
+
+if __name__ == '__main__':
+    main(sys.argv[1])

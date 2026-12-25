@@ -1,0 +1,432 @@
+#import "WASettingsUI.h"
+#import "WAConfig.h"
+#import "WAHistory.h"
+#import "WACore.h"
+
+static const NSInteger kWAFloatingTag = 22016;
+static char kWASettingsInjectedKey;
+
+static Class WAFindClassRespondingTo(SEL sel) {
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return Nil;
+    Class *list = (Class *)malloc(sizeof(Class) * count);
+    objc_getClassList(list, count);
+    Class found = Nil;
+    for (int i = 0; i < count; i++) {
+        if (class_getClassMethod(list[i], sel)) { found = list[i]; break; }
+    }
+    free(list);
+    return found;
+}
+
+static void WAOpenSettingsIMP(id self, SEL _cmd) {
+    UIViewController *vc = [self isKindOfClass:[UIViewController class]] ? (UIViewController *)self : nil;
+    [WASettingsUI openSettingsFromController:vc];
+}
+
+@implementation WASettingsUI
+
++ (void)injectEntryIntoSettingsController:(id)settingsVC {
+    if (!settingsVC || ![settingsVC isKindOfClass:[UIViewController class]]) return;
+    if (objc_getAssociatedObject(settingsVC, &kWASettingsInjectedKey)) return;
+    objc_setAssociatedObject(settingsVC, &kWASettingsInjectedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    Class cls = [settingsVC class];
+    SEL openSel = @selector(waOpenAIAssistant);
+    if (!class_getInstanceMethod(cls, openSel)) {
+        class_addMethod(cls, openSel, (IMP)WAOpenSettingsIMP, "v@:");
+    }
+
+    BOOL inserted = NO;
+    @try {
+        id tableViewInfo = [settingsVC valueForKey:@"m_tableViewInfo"];
+        if (tableViewInfo && [tableViewInfo respondsToSelector:@selector(insertSection:At:)]) {
+            SEL secSel = @selector(sectionInfoDefaut);
+            Class secCls = WAFindClassRespondingTo(secSel);
+            if (!secCls) {
+                secSel = @selector(sectionInfoHeader:);
+                secCls = WAFindClassRespondingTo(secSel);
+            }
+            SEL cellSel = @selector(normalCellForSel:target:title:accessoryType:);
+            Class cellCls = WAFindClassRespondingTo(cellSel);
+            if (secCls && cellCls) {
+                id section = secSel == @selector(sectionInfoDefaut) ?
+                    [secCls performSelector:secSel] : [secCls performSelector:secSel withObject:@"AI 助手"];
+                id cell = ((id (*)(id, SEL, SEL, id, NSString *, NSInteger))objc_msgSend)
+                    (cellCls, cellSel, openSel, settingsVC, @"AI 助手", 1);
+                if (section && cell && [section respondsToSelector:@selector(addCell:)]) {
+                    [section performSelector:@selector(addCell:) withObject:cell];
+                    ((void (*)(id, SEL, id, NSUInteger))objc_msgSend)(tableViewInfo, @selector(insertSection:At:), section, 0);
+                    id tableView = [tableViewInfo respondsToSelector:@selector(getTableView)] ? [tableViewInfo performSelector:@selector(getTableView)] : nil;
+                    if ([tableView respondsToSelector:@selector(reloadData)]) [tableView performSelector:@selector(reloadData)];
+                    inserted = YES;
+                    WA_LOG(@"已在设置页插入 AI 助手入口");
+                }
+            }
+        }
+    } @catch (NSException *e) {
+        WA_LOG(@"设置页表格注入失败，改用导航栏入口: %@", e.reason);
+    }
+
+    if (!inserted && [settingsVC isKindOfClass:[UIViewController class]]) {
+        UIViewController *vc = (UIViewController *)settingsVC;
+        UIBarButtonItem *item = [[UIBarButtonItem alloc] initWithTitle:@"AI 助手"
+                                                                 style:UIBarButtonItemStylePlain
+                                                                target:vc action:openSel];
+        vc.navigationItem.rightBarButtonItem = item;
+        WA_LOG(@"已添加导航栏 AI 助手入口");
+    }
+}
+
++ (void)showFloatingButtonIfNeeded {
+    UIWindow *win = UIApplication.sharedApplication.keyWindow;
+    if (!win || [win viewWithTag:kWAFloatingTag]) return;
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
+    btn.tag = kWAFloatingTag;
+    btn.frame = CGRectMake(win.bounds.size.width - 62, win.bounds.size.height - 150, 44, 44);
+    btn.backgroundColor = [[UIColor alloc] initWithRed:0.15 green:0.45 blue:0.92 alpha:0.88];
+    btn.layer.cornerRadius = 22;
+    btn.clipsToBounds = YES;
+    [btn setTitle:@"AI" forState:UIControlStateNormal];
+    [btn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [btn.titleLabel setFont:[UIFont boldSystemFontOfSize:15]];
+    [btn addTarget:self action:@selector(floatingTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [win addSubview:btn];
+}
+
++ (void)floatingTapped:(UIButton *)btn {
+    [self openSettingsFromController:UIApplication.sharedApplication.keyWindow.rootViewController];
+}
+
++ (void)openSettingsFromController:(UIViewController *)vc {
+    if (!vc) vc = UIApplication.sharedApplication.keyWindow.rootViewController;
+    if (!vc) return;
+    UIViewController *presenting = vc.presentedViewController ?: vc;
+    if ([presenting isKindOfClass:[UINavigationController class]]) {
+        UINavigationController *nav = (UINavigationController *)presenting;
+        if ([nav.topViewController isKindOfClass:NSClassFromString(@"WASettingsViewController")]) return;
+    }
+    Class cls = NSClassFromString(@"WASettingsViewController");
+    if (!cls) return;
+    UIViewController *settings = [[cls alloc] init];
+    settings.title = @"AI 助手";
+    settings.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                                                             target:settings
+                                                                                             action:@selector(waCloseSettings)];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settings];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    [presenting presentViewController:nav animated:YES completion:nil];
+}
+
+@end
+
+#pragma mark - 设置面板
+
+@interface WASettingsViewController : UITableViewController
+@property (nonatomic, strong) NSArray<NSArray<NSString *> *> *rows;
+@property (nonatomic, strong) NSArray<NSString *> *titles;
+@end
+
+@implementation WASettingsViewController
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"AI 助手";
+    self.titles = @[@"总开关与 API", @"自动回复", @"人设", @"历史与聊天总结", @"工具与会话"];
+    self.rows = @[
+        @[@"启用插件", @"API 地址 (Base URL)", @"API Key", @"模型名称", @"温度", @"最大 Token", @"请求超时(秒)"],
+        @[@"启用自动回复", @"允许群聊回复", @"群聊仅 @我 时回复", @"回复延迟(秒)", @"冷却时间(秒)", @"回复最大长度", @"白名单会话", @"触发关键词"],
+        @[@"当前人设", @"编辑全局人设", @"新增自定义人设", @"管理自定义人设"],
+        @[@"上下文历史条数", @"从微信补拉历史", @"启用聊天总结", @"总结触发词", @"总结条数", @"总结不发到群内", @"总结提示词"],
+        @[@"添加当前聊天到白名单", @"导入当前聊天历史", @"立即总结当前聊天", @"清空当前聊天历史", @"导出配置 JSON", @"重新加载配置文件"]
+    ];
+    [self refresh];
+}
+
+- (void)refresh {
+    [self.tableView reloadData];
+}
+
+- (void)waCloseSettings {
+    [self.navigationController dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (NSString *)valueForIndexPath:(NSIndexPath *)indexPath {
+    WAConfig *c = WAConfig.shared;
+    switch (indexPath.section) {
+        case 0:
+            switch (indexPath.row) {
+                case 0: return c.enabled ? @"开" : @"关";
+                case 1: return c.baseURL;
+                case 2: return c.apiKey.length ? @"已填写（点击修改）" : @"未填写";
+                case 3: return c.model;
+                case 4: return [NSString stringWithFormat:@"%.2f", c.temperature];
+                case 5: return [NSString stringWithFormat:@"%ld", (long)c.maxTokens];
+                case 6: return [NSString stringWithFormat:@"%.0f", c.timeout];
+                default: return @"";
+            }
+        case 1:
+            switch (indexPath.row) {
+                case 0: return c.autoReplyEnabled ? @"开" : @"关";
+                case 1: return c.allowGroups ? @"开" : @"关";
+                case 2: return c.onlyWhenMentioned ? @"开" : @"关";
+                case 3: return [NSString stringWithFormat:@"%.1f", c.replyDelaySeconds];
+                case 4: return [NSString stringWithFormat:@"%.0f", c.cooldownSeconds];
+                case 5: return [NSString stringWithFormat:@"%ld", (long)c.replyMaxLength];
+                case 6: return [NSString stringWithFormat:@"%lu 个会话", (unsigned long)c.allowedSessions.count];
+                case 7: return c.keywords.count ? [c.keywords componentsJoinedByString:@","] : @"全部消息";
+                default: return @"";
+            }
+        case 2:
+            switch (indexPath.row) {
+                case 0: {
+                    WAPersona *p = [c personaWithId:c.currentPersonaId];
+                    return p ? p.name : c.currentPersonaId;
+                }
+                default: return @"";
+            }
+        case 3:
+            switch (indexPath.row) {
+                case 0: return [NSString stringWithFormat:@"%ld 条", (long)c.historyMaxMessages];
+                case 1: return c.loadHistoryFromWeChat ? @"开" : @"关";
+                case 2: return c.summaryEnabled ? @"开" : @"关";
+                case 3: return c.summaryTrigger;
+                case 4: return [NSString stringWithFormat:@"%ld 条", (long)c.summaryMessageCount];
+                case 5: return c.summarySendToChat ? @"关（仅弹窗）" : @"开（仅弹窗）";
+                default: return @"";
+            }
+        default: return @"";
+    }
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return self.rows.count; }
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section { return self.titles[section]; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return self.rows[section].count; }
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"WACell"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"WACell"];
+    }
+    cell.textLabel.text = self.rows[indexPath.section][indexPath.row];
+    cell.detailTextLabel.text = [self valueForIndexPath:indexPath];
+    cell.detailTextLabel.numberOfLines = 2;
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    WAConfig *c = WAConfig.shared;
+    __weak typeof(self) weakSelf = self;
+    void (^done)(void) = ^{
+        [c save];
+        [weakSelf refresh];
+    };
+
+    void (^editText)(NSString *, NSString *, BOOL, void (^)(NSString *)) =
+        ^(NSString *title, NSString *value, BOOL secure, void (^cb)(NSString *)) {
+        UIAlertController *al = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleAlert];
+        [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+            tf.text = value ?: @"";
+            tf.secureTextEntry = secure;
+            tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+            tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        }];
+        [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [al addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            cb(al.textFields.firstObject.text ?: @"");
+            done();
+        }]];
+        [weakSelf presentViewController:al animated:YES completion:nil];
+    };
+
+    void (^toggle)(NSString *, BOOL, void (^)(BOOL)) = ^(NSString *title, BOOL cur, void (^cb)(BOOL)) {
+        UIAlertController *al = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleAlert];
+        [al addAction:[UIAlertAction actionWithTitle:@"开启" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { cb(YES); done(); }]];
+        [al addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { cb(NO); done(); }]];
+        [weakSelf presentViewController:al animated:YES completion:nil];
+    };
+
+    void (^editNumber)(NSString *, double, void (^)(double)) = ^(NSString *title, double cur, void (^cb)(double)) {
+        editText(title, [NSString stringWithFormat:@"%g", cur], NO, ^(NSString *s) {
+            cb([s doubleValue]);
+        });
+    };
+
+    if (indexPath.section == 0) {
+        switch (indexPath.row) {
+            case 0: toggle(@"启用插件", c.enabled, ^(BOOL v){ c.enabled = v; }); break;
+            case 1: editText(@"API 地址", c.baseURL, NO, ^(NSString *s){ c.baseURL = s; }); break;
+            case 2: editText(@"API Key", c.apiKey, YES, ^(NSString *s){ c.apiKey = s; }); break;
+            case 3: editText(@"模型名称", c.model, NO, ^(NSString *s){ c.model = s; }); break;
+            case 4: editNumber(@"温度 (0~2)", c.temperature, ^(double v){ c.temperature = MIN(MAX(v, 0), 2); }); break;
+            case 5: editNumber(@"最大 Token", c.maxTokens, ^(double v){ c.maxTokens = (NSInteger)MAX(64, v); }); break;
+            case 6: editNumber(@"请求超时(秒)", c.timeout, ^(double v){ c.timeout = MAX(10, v); }); break;
+        }
+        return;
+    }
+    if (indexPath.section == 1) {
+        switch (indexPath.row) {
+            case 0: toggle(@"启用自动回复", c.autoReplyEnabled, ^(BOOL v){ c.autoReplyEnabled = v; }); break;
+            case 1: toggle(@"允许群聊回复", c.allowGroups, ^(BOOL v){ c.allowGroups = v; }); break;
+            case 2: toggle(@"群聊仅 @我 时回复", c.onlyWhenMentioned, ^(BOOL v){ c.onlyWhenMentioned = v; }); break;
+            case 3: editNumber(@"回复延迟(秒)", c.replyDelaySeconds, ^(double v){ c.replyDelaySeconds = MAX(0, v); }); break;
+            case 4: editNumber(@"冷却时间(秒)", c.cooldownSeconds, ^(double v){ c.cooldownSeconds = MAX(0, v); }); break;
+            case 5: editNumber(@"回复最大长度", c.replyMaxLength, ^(double v){ c.replyMaxLength = (NSInteger)MAX(0, v); }); break;
+            case 6: {
+                NSMutableString *msg = [NSMutableString stringWithString:@"每行一个会话 ID（wxid_xxx 或 群id@chatroom）\n当前：\n"];
+                for (NSString *s in c.allowedSessions) [msg appendFormat:@"%@\n", s];
+                editText(@"白名单会话", [c.allowedSessions componentsJoinedByString:@"\n"], NO, ^(NSString *s) {
+                    NSMutableArray *arr = [NSMutableArray array];
+                    for (NSString *line in [s componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+                        NSString *t = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                        if (t.length) [arr addObject:t];
+                    }
+                    c.allowedSessions = arr;
+                });
+                break;
+            }
+            case 7: editText(@"触发关键词（逗号分隔，留空=全部）", [c.keywords componentsJoinedByString:@","], NO, ^(NSString *s) {
+                NSMutableArray *arr = [NSMutableArray array];
+                for (NSString *t in [s componentsSeparatedByString:@","]) {
+                    NSString *k = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                    if (k.length) [arr addObject:k];
+                }
+                c.keywords = arr;
+            }); break;
+        }
+        return;
+    }
+    if (indexPath.section == 2) {
+        if (indexPath.row == 0) {
+            NSMutableArray *names = [NSMutableArray array];
+            NSMutableArray *ids = [NSMutableArray array];
+            for (WAPersona *p in [c allPersonas]) { [names addObject:p.name]; [ids addObject:p.pid]; }
+            UIAlertController *al = [UIAlertController alertControllerWithTitle:@"选择人设" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+            for (NSInteger i = 0; i < ids.count; i++) {
+                [al addAction:[UIAlertAction actionWithTitle:names[i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                    c.currentPersonaId = ids[i];
+                    WAPersona *p = [c personaWithId:ids[i]];
+                    if (p) c.globalPersonaPrompt = p.prompt;
+                    done();
+                }]];
+            }
+            [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+            [self presentViewController:al animated:YES completion:nil];
+        } else if (indexPath.row == 1) {
+            editText(@"全局人设 / 系统提示词", c.globalPersonaPrompt, NO, ^(NSString *s){ c.globalPersonaPrompt = s; });
+        } else if (indexPath.row == 2) {
+            UIAlertController *al = [UIAlertController alertControllerWithTitle:@"新增自定义人设"
+                                                                        message:@"名称与系统提示词" preferredStyle:UIAlertControllerStyleAlert];
+            [al addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = @"人设名称"; }];
+            [al addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = @"人设提示词（你是……）"; }];
+            [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+            [al addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                NSString *name = al.textFields[0].text ?: @"";
+                NSString *prompt = al.textFields[1].text ?: @"";
+                if (!name.length || !prompt.length) return;
+                NSString *pid = [NSString stringWithFormat:@"custom_%ld", (long)(time(NULL) % 1000000)];
+                WAPersona *p = [[WAPersona alloc] initWithId:pid name:name prompt:prompt];
+                NSMutableArray *arr = [NSMutableArray arrayWithArray:c.customPersonas];
+                [arr addObject:p];
+                c.customPersonas = arr;
+                c.currentPersonaId = pid;
+                c.globalPersonaPrompt = prompt;
+                done();
+            }]];
+            [self presentViewController:al animated:YES completion:nil];
+        } else if (indexPath.row == 3) {
+            if (!c.customPersonas.count) {
+                [self alertMessage:@"暂无自定义人设"];
+                return;
+            }
+            UIAlertController *al = [UIAlertController alertControllerWithTitle:@"删除自定义人设" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+            for (WAPersona *p in c.customPersonas) {
+                [al addAction:[UIAlertAction actionWithTitle:p.name style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+                    NSMutableArray *arr = [NSMutableArray array];
+                    for (WAPersona *q in c.customPersonas) {
+                        if (![q.pid isEqualToString:p.pid]) [arr addObject:q];
+                    }
+                    c.customPersonas = arr;
+                    if ([c.currentPersonaId isEqualToString:p.pid]) {
+                        c.currentPersonaId = @"natural";
+                        WAPersona *nat = [c personaWithId:@"natural"];
+                        c.globalPersonaPrompt = nat.prompt ?: @"你是微信好友，结合历史上下文自然回复。";
+                    }
+                    done();
+                }]];
+            }
+            [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+            [self presentViewController:al animated:YES completion:nil];
+        }
+        return;
+    }
+    if (indexPath.section == 3) {
+        switch (indexPath.row) {
+            case 0: editNumber(@"上下文历史条数", c.historyMaxMessages, ^(double v){ c.historyMaxMessages = (NSInteger)MAX(4, v); }); break;
+            case 1: toggle(@"从微信补拉历史", c.loadHistoryFromWeChat, ^(BOOL v){ c.loadHistoryFromWeChat = v; }); break;
+            case 2: toggle(@"启用聊天总结", c.summaryEnabled, ^(BOOL v){ c.summaryEnabled = v; }); break;
+            case 3: editText(@"总结触发词", c.summaryTrigger, NO, ^(NSString *s){ c.summaryTrigger = s; }); break;
+            case 4: editNumber(@"总结条数", c.summaryMessageCount, ^(double v){ c.summaryMessageCount = (NSInteger)MAX(5, v); }); break;
+            case 5: toggle(@"总结结果不发到群内（仅弹窗）", !c.summarySendToChat, ^(BOOL v){ c.summarySendToChat = !v; }); break;
+            case 6: editText(@"总结系统提示词", c.summarySystemPrompt, NO, ^(NSString *s){ c.summarySystemPrompt = s; }); break;
+        }
+        return;
+    }
+    if (indexPath.section == 4) {
+        NSString *cur = WAFindCurrentChatSession();
+        switch (indexPath.row) {
+            case 0: {
+                if (!cur.length) { [self alertMessage:@"当前不在聊天页面"]; return; }
+                if ([c isSessionAllowed:cur]) { [self alertMessage:@"当前会话已在白名单中"]; return; }
+                NSMutableArray *arr = [NSMutableArray arrayWithArray:c.allowedSessions];
+                [arr addObject:cur];
+                c.allowedSessions = arr;
+                done();
+                [self alertMessage:[NSString stringWithFormat:@"已添加：%@", cur]];
+                break;
+            }
+            case 1: {
+                if (!cur.length) { [self alertMessage:@"当前不在聊天页面"]; return; }
+                [WAHistory.shared loadFromWeChatForSession:cur limit:c.loadHistoryCount completion:^(NSInteger n) {
+                    [self alertMessage:[NSString stringWithFormat:@"已补拉 %ld 条历史消息", (long)n]];
+                }];
+                break;
+            }
+            case 2: {
+                if (!cur.length) { [self alertMessage:@"当前不在聊天页面"]; return; }
+                [[WACore shared] triggerSummaryForSession:cur count:c.summaryMessageCount];
+                [self waCloseSettings];
+                break;
+            }
+            case 3: {
+                if (!cur.length) { [self alertMessage:@"当前不在聊天页面"]; return; }
+                [WAHistory.shared clearSession:cur];
+                [self alertMessage:@"已清空当前会话的插件缓存历史"];
+                break;
+            }
+            case 4: {
+                NSError *err = nil;
+                NSData *data = [NSJSONSerialization dataWithJSONObject:[c toDict] options:NSJSONWritingPrettyPrinted error:&err];
+                NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : err.localizedDescription;
+                [UIPasteboard generalPasteboard].string = json ?: @"";
+                [self alertMessage:@"配置 JSON 已复制到剪贴板"];
+                break;
+            }
+            case 5:
+                [c load];
+                [self refresh];
+                [self alertMessage:@"已重新读取配置文件"];
+                break;
+        }
+    }
+}
+
+- (void)alertMessage:(NSString *)msg {
+    UIAlertController *al = [UIAlertController alertControllerWithTitle:@"AI 助手" message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [al addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:al animated:YES completion:nil];
+}
+
+@end

@@ -1,0 +1,6 @@
+Package: com.wxa.assistant
+Name: WeChat AI Assistant
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Maintainer: WAAI
+Description: AI chat assistant for WeChat with custom OpenAI-compatible API, persona presets, conversation history context and group chat summary.

@@ -1,0 +1,331 @@
+#import "WACore.h"
+#import "WAConfig.h"
+#import "WAAIClient.h"
+#import "WASettingsUI.h"
+
+static IMP gOrigAsyncOnAddMsg = NULL;
+static IMP gOrigAddMsg = NULL;
+static IMP gOrigOnAddMsg = NULL;
+static IMP gOrigAsyncOnAddMsgForSession = NULL;
+static IMP gOrigReloadTableData = NULL;
+
+static void WAAsyncOnAddMsg(id self, SEL _cmd, id arg1, id wrap) {
+    if (gOrigAsyncOnAddMsg) ((void (*)(id, SEL, id, id))gOrigAsyncOnAddMsg)(self, _cmd, arg1, wrap);
+    @try { [[WACore shared] handleIncomingWrap:wrap sessionHint:WAStringOrEmpty(arg1) isOutgoingHook:NO]; }
+    @catch (NSException *e) { WA_LOG(@"处理新消息异常: %@", e.reason); }
+}
+
+static void WAAddMsg(id self, SEL _cmd, id arg1, id wrap) {
+    if (gOrigAddMsg) ((void (*)(id, SEL, id, id))gOrigAddMsg)(self, _cmd, arg1, wrap);
+    @try { [[WACore shared] handleIncomingWrap:wrap sessionHint:WAStringOrEmpty(arg1) isOutgoingHook:YES]; }
+    @catch (NSException *e) { WA_LOG(@"处理 AddMsg 异常: %@", e.reason); }
+}
+
+static void WAOnAddMsg(id self, SEL _cmd, id arg1, id wrap) {
+    if (gOrigOnAddMsg) ((void (*)(id, SEL, id, id))gOrigOnAddMsg)(self, _cmd, arg1, wrap);
+    @try { [[WACore shared] handleIncomingWrap:wrap sessionHint:WAStringOrEmpty(arg1) isOutgoingHook:NO]; }
+    @catch (NSException *e) { WA_LOG(@"处理 OnAddMsg 异常: %@", e.reason); }
+}
+
+static void WAAsyncOnAddMsgForSession(id self, SEL _cmd, id arg1, id wrap, BOOL notify) {
+    if (gOrigAsyncOnAddMsgForSession) ((void (*)(id, SEL, id, id, BOOL))gOrigAsyncOnAddMsgForSession)(self, _cmd, arg1, wrap, notify);
+    @try { [[WACore shared] handleIncomingWrap:wrap sessionHint:WAStringOrEmpty(arg1) isOutgoingHook:NO]; }
+    @catch (NSException *e) { WA_LOG(@"处理 AsyncOnAddMsgForSession 异常: %@", e.reason); }
+}
+
+static void WAReloadTableData(id self, SEL _cmd) {
+    if (gOrigReloadTableData) ((void (*)(id, SEL))gOrigReloadTableData)(self, _cmd);
+    @try { [WASettingsUI injectEntryIntoSettingsController:self]; }
+    @catch (NSException *e) { WA_LOG(@"设置页入口注入异常: %@", e.reason); }
+}
+
+static void WAInstallHook(Class cls, SEL sel, IMP replacement, IMP *originOut) {
+    if (!cls || !sel || !replacement) return;
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) {
+        WA_LOG(@"未找到选择器 %@ (类 %@)，跳过", NSStringFromSelector(sel), NSStringFromClass(cls));
+        return;
+    }
+    IMP orig = method_getImplementation(m);
+    if (orig == replacement) return;
+    if (originOut) *originOut = orig;
+    class_replaceMethod(cls, sel, replacement, method_getTypeEncoding(m));
+    WA_LOG(@"已安装 hook: %@ %@", NSStringFromClass(cls), NSStringFromSelector(sel));
+}
+
+NSString *WAFindCurrentChatSession(void) {
+    Class chatVC = objc_getClass("BaseMsgContentViewController");
+    if (!chatVC) return nil;
+    NSMutableArray<UIViewController *> *roots = [NSMutableArray array];
+    if (UIApplication.sharedApplication.keyWindow.rootViewController) {
+        [roots addObject:UIApplication.sharedApplication.keyWindow.rootViewController];
+    }
+    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+        if (w.rootViewController) [roots addObject:w.rootViewController];
+    }
+    UIViewController *found = nil;
+    for (UIViewController *base in roots) {
+        UIViewController *cur = base;
+        while (cur) {
+            if ([cur isKindOfClass:chatVC]) { found = cur; break; }
+            if (cur.presentedViewController) { cur = cur.presentedViewController; continue; }
+            if ([cur isKindOfClass:[UINavigationController class]]) {
+                cur = ((UINavigationController *)cur).topViewController;
+                continue;
+            }
+            break;
+        }
+        if (found) break;
+    }
+    if (!found) return nil;
+    @try {
+        if ([found respondsToSelector:@selector(GetChatName)]) {
+            NSString *name = [found performSelector:@selector(GetChatName)];
+            if (name.length) return name;
+        }
+        id contact = [found valueForKey:@"m_contact"];
+        if (contact) {
+            NSString *uid = [contact valueForKey:@"m_nsUsrName"];
+            if (uid.length) return uid;
+        }
+        NSString *cn = [found valueForKey:@"m_nsChatName"];
+        if (cn.length) return cn;
+    } @catch (NSException *e) {}
+    return nil;
+}
+
+@interface WACore ()
+@property (nonatomic, strong) NSMutableSet<NSString *> *inFlight;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *lastReplyAt;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *lastSummaryAt;
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *recentOutgoing;
+@end
+
+@implementation WACore
+
++ (instancetype)shared {
+    static WACore *inst = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ inst = [[WACore alloc] init]; });
+    return inst;
+}
+
+- (instancetype)init {
+    if (self = [super init]) {
+        _inFlight = [NSMutableSet set];
+        _lastReplyAt = [NSMutableDictionary dictionary];
+        _lastSummaryAt = [NSMutableDictionary dictionary];
+        _recentOutgoing = [NSMutableArray array];
+    }
+    return self;
+}
+
+- (NSString *)selfWxid {
+    return [WAHistory.shared selfWxid];
+}
+
+- (void)installHooks {
+    Class msgMgr = objc_getClass("CMessageMgr");
+    WAInstallHook(msgMgr, @selector(AsyncOnAddMsg:MsgWrap:), (IMP)WAAsyncOnAddMsg, &gOrigAsyncOnAddMsg);
+    WAInstallHook(msgMgr, @selector(AddMsg:MsgWrap:), (IMP)WAAddMsg, &gOrigAddMsg);
+    WAInstallHook(msgMgr, @selector(OnAddMsg:MsgWrap:), (IMP)WAOnAddMsg, &gOrigOnAddMsg);
+    WAInstallHook(msgMgr, @selector(AsyncOnAddMsgForSession:MsgWrap:NewMsgArriveNotify:), (IMP)WAAsyncOnAddMsgForSession, &gOrigAsyncOnAddMsgForSession);
+    Class settingVC = objc_getClass("NewSettingViewController");
+    WAInstallHook(settingVC, @selector(reloadTableData), (IMP)WAReloadTableData, &gOrigReloadTableData);
+    if (WAConfig.shared.floatingButton) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [WASettingsUI showFloatingButtonIfNeeded];
+        });
+    }
+}
+
+- (NSString *)resolveSessionFromHint:(NSString *)hint wrap:(id)wrap isSelf:(BOOL)isSelf {
+    NSString *from = WAStringOrEmpty([wrap valueForKey:@"m_nsFromUsr"]);
+    NSString *to = WAStringOrEmpty([wrap valueForKey:@"m_nsToUsr"]);
+    NSString *room = WAStringOrEmpty([wrap valueForKey:@"m_nsChatRoomUserName"]);
+    if (hint.length && ([hint containsString:@"@chatroom"] || [hint hasPrefix:@"wxid_"] || [hint hasPrefix:@"gh_"])) {
+        return hint;
+    }
+    if (room.length) return room;
+    if ([from containsString:@"@chatroom"]) return from;
+    if (isSelf && to.length) return to;
+    if (from.length) return from;
+    if (to.length) return to;
+    return hint;
+}
+
+- (BOOL)isMentionedMe:(id)wrap {
+    NSString *me = [self selfWxid];
+    if (!me.length) return NO;
+    NSString *src = WAStringOrEmpty([wrap valueForKey:@"m_nsMsgSource"]);
+    if (src.length && [src containsString:me]) return YES;
+    NSString *content = WAStringOrEmpty([wrap valueForKey:@"m_nsContent"]);
+    return [content containsString:@"@我"] || [content containsString:@"@所有人"];
+}
+
+- (void)handleIncomingWrap:(id)wrap sessionHint:(NSString *)sessionHint isOutgoingHook:(BOOL)isOutgoingHook {
+    if (!wrap) return;
+    WAConfig *cfg = WAConfig.shared;
+    if (!cfg.enabled) return;
+    unsigned int type = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue];
+    if (type != 1) return;
+    NSString *content = WAStringOrEmpty([wrap valueForKey:@"m_nsContent"]);
+    if (!content.length) return;
+
+    WAMessage *m = [WAHistory.shared messageFromWrap:wrap session:@""];
+    if (!m) return;
+    NSString *session = [self resolveSessionFromHint:sessionHint wrap:wrap isSelf:m.isSelf];
+    if (!session.length) return;
+    m.session = session;
+
+    // 识别本插件刚发出的消息，避免自触发循环
+    if (m.isSelf) {
+        @synchronized (self.recentOutgoing) {
+            for (NSDictionary *item in self.recentOutgoing) {
+                NSDate *when = item[@"at"];
+                if (when && -[when timeIntervalSinceNow] < 12 &&
+                    [item[@"text"] isEqualToString:m.text] &&
+                    [item[@"session"] isEqualToString:session]) {
+                    m.isAI = YES;
+                    break;
+                }
+            }
+        }
+    }
+    [WAHistory.shared appendMessage:m];
+    if (m.isSelf || m.isAI) return;
+
+    BOOL isGroup = [session containsString:@"@chatroom"];
+
+    // 群聊总结命令优先于普通自动回复
+    if (cfg.summaryEnabled && cfg.summaryTrigger.length &&
+        [m.text hasPrefix:cfg.summaryTrigger]) {
+        NSInteger count = cfg.summaryMessageCount;
+        NSString *arg = [[m.text substringFromIndex:cfg.summaryTrigger.length]
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (arg.length) {
+            NSInteger n = [arg integerValue];
+            if (n >= 3 && n <= 500) count = n;
+        }
+        [self triggerSummaryForSession:session count:count];
+        return;
+    }
+
+    if (!cfg.autoReplyEnabled || !cfg.apiKey.length && [cfg.baseURL containsString:@"api."]) return;
+    if (![cfg isSessionAllowed:session]) return;
+    if (isGroup && !cfg.allowGroups) return;
+    if (isGroup && cfg.onlyWhenMentioned && ![self isMentionedMe:wrap]) return;
+    if (![cfg matchesKeyword:m.text]) return;
+
+    @synchronized (self.inFlight) {
+        if ([self.inFlight containsObject:session]) return;
+        NSDate *last = self.lastReplyAt[session];
+        if (last && -[last timeIntervalSinceNow] < cfg.cooldownSeconds) return;
+        [self.inFlight addObject:session];
+    }
+
+    double delay = MAX(0, cfg.replyDelaySeconds);
+    WAMessage *trigger = m;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        [[WAAIClient shared] chatForSession:session onMessage:trigger completion:^(NSString *reply, NSError *error) {
+            @synchronized (self.inFlight) { [self.inFlight removeObject:session]; }
+            if (error) {
+                WA_LOG(@"会话 %@ AI 请求失败: %@", session, error.localizedDescription);
+                return;
+            }
+            self.lastReplyAt[session] = [NSDate date];
+            NSString *finalText = reply;
+            if (cfg.replyMaxLength > 0 && finalText.length > cfg.replyMaxLength) {
+                finalText = [finalText substringToIndex:cfg.replyMaxLength];
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self sendText:finalText toSession:session];
+            });
+        }];
+    });
+}
+
+- (void)sendText:(NSString *)text toSession:(NSString *)session {
+    if (!text.length || !session.length) return;
+    @try {
+        Class wrapCls = objc_getClass("CMessageWrap");
+        id wrap = [wrapCls performSelector:@selector(initWithMsgType:) withObject:@(1)];
+        if (!wrap) { WA_LOG(@"CMessageWrap 构造失败"); return; }
+        [wrap setM_nsFromUsr:[self selfWxid]];
+        [wrap setM_nsToUsr:session];
+        [wrap setM_nsContent:text];
+        id center = [objc_getClass("MMServiceCenter") defaultCenter];
+        id sessionMgr = [center performSelector:@selector(getService:) withObject:objc_getClass("MMNewSessionMgr")];
+        unsigned int ts = (unsigned int)time(NULL);
+        if (sessionMgr && [sessionMgr respondsToSelector:@selector(GenSendMsgTime)]) {
+            ts = (unsigned int)[sessionMgr performSelector:@selector(GenSendMsgTime)];
+        }
+        [wrap setM_uiCreateTime:ts];
+        [wrap setM_uiStatus:1];
+        id msgMgr = [center performSelector:@selector(getService:) withObject:objc_getClass("CMessageMgr")];
+        if (!msgMgr) { WA_LOG(@"CMessageMgr 服务获取失败"); return; }
+        [msgMgr AddMsg:session MsgWrap:wrap];
+
+        @synchronized (self.recentOutgoing) {
+            [self.recentOutgoing addObject:@{@"session": session, @"text": text, @"at": [NSDate date]}];
+            if (self.recentOutgoing.count > 40) [self.recentOutgoing removeObjectsInRange:NSMakeRange(0, self.recentOutgoing.count - 40)];
+        }
+        WAMessage *record = [[WAMessage alloc] init];
+        record.session = session;
+        record.senderId = [self selfWxid];
+        record.senderName = @"我";
+        record.text = text;
+        record.isSelf = YES;
+        record.isAI = YES;
+        record.timestamp = ts;
+        [WAHistory.shared appendMessage:record];
+        WA_LOG(@"已发送回复到 %@ (长度 %lu)", session, (unsigned long)text.length);
+    } @catch (NSException *e) {
+        WA_LOG(@"发送消息失败: %@", e.reason);
+    }
+}
+
+- (void)triggerSummaryForSession:(NSString *)session count:(NSInteger)count {
+    if (!session.length) return;
+    WAConfig *cfg = WAConfig.shared;
+    @synchronized (self.inFlight) {
+        if ([self.inFlight containsObject:session]) return;
+        NSDate *last = self.lastSummaryAt[session];
+        if (last && -[last timeIntervalSinceNow] < 10) return;
+        [self.inFlight addObject:session];
+    }
+    [[WAAIClient shared] summarizeSession:session count:count completion:^(NSString *summary, NSError *error) {
+        @synchronized (self.inFlight) { [self.inFlight removeObject:session]; }
+        self.lastSummaryAt[session] = [NSDate date];
+        if (error) {
+            WA_LOG(@"总结失败: %@", error.localizedDescription);
+            if ([NSThread isMainThread]) {
+                UIAlertController *al = [UIAlertController alertControllerWithTitle:@"AI 聊天总结"
+                    message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
+                [al addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
+                [UIApplication.sharedApplication.keyWindow.rootViewController presentViewController:al animated:YES completion:nil];
+            }
+            return;
+        }
+        if (cfg.summarySendToChat) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self sendText:summary toSession:session];
+            });
+        } else if ([NSThread isMainThread]) {
+            UIAlertController *al = [UIAlertController alertControllerWithTitle:@"AI 聊天总结"
+                message:summary preferredStyle:UIAlertControllerStyleAlert];
+            [al addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+            [UIApplication.sharedApplication.keyWindow.rootViewController presentViewController:al animated:YES completion:nil];
+        }
+    }];
+}
+
+@end
+
+__attribute__((constructor)) static void WAEntry(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        WA_LOG(@"启动，注入微信进程");
+        [[WACore shared] installHooks];
+    });
+}

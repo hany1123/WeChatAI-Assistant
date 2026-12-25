@@ -1,0 +1,63 @@
+name: Build WeChatAI dylib
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      dump_b64:
+        description: 'Print base64 to raw log'
+        required: false
+        default: 'true'
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Theos and ldid
+        run: |
+          set -e
+          brew install ldid dpkg || true
+          git clone --depth 1 --recursive https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
+          mkdir -p out
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer || true
+
+      - name: Compile
+        run: |
+          set -e
+          export THEOS="$HOME/theos"
+          make clean
+          make package FINALPACKAGE=1
+          cp .theos/obj/WeChatAI.dylib out/WeChatAI_raw.dylib
+
+      - name: Finalize and verify
+        run: |
+          set -e
+          cp out/WeChatAI_raw.dylib out/WeChatAI.dylib
+          install_name_tool -id @rpath/WeChatAI.dylib out/WeChatAI.dylib
+          ldid -S out/WeChatAI.dylib
+          python3 tools/verify_dylib.py out/WeChatAI.dylib
+          ls -la out/WeChatAI.dylib
+          shasum -a 256 out/WeChatAI.dylib
+
+      - name: Upload dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: WeChatAI-dylib
+          path: out/WeChatAI.dylib
+          if-no-files-found: error
+
+      - name: Dump base64 fallback
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.dump_b64 == 'true' }}
+        run: |
+          base64 -i out/WeChatAI.dylib | tr -d '\n' > /tmp/wa_b64.txt
+          echo "=== WAAI_BASE64_BEGIN ==="
+          cat /tmp/wa_b64.txt
+          echo ""
+          echo "=== WAAI_BASE64_END ==="
