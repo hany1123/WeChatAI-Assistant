@@ -2,6 +2,7 @@
 #import "WAConfig.h"
 #import "WAHistory.h"
 #import "WACore.h"
+#import "WAAIClient.h"
 
 static const NSInteger kWAFloatingTag = 22016;
 static char kWASettingsInjectedKey;
@@ -135,7 +136,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     self.title = @"AI 助手";
     self.titles = @[@"总开关与 API", @"自动回复", @"人设", @"历史与聊天总结", @"工具与会话"];
     self.rows = @[
-        @[@"启用插件", @"API 地址 (Base URL)", @"API Key", @"模型名称", @"温度", @"最大 Token", @"请求超时(秒)"],
+        @[@"启用插件", @"API 地址 (Base URL)", @"API Key", @"模型名称", @"温度", @"最大 Token", @"请求超时(秒)", @"测试 API 连通性"],
         @[@"启用自动回复", @"允许群聊回复", @"群聊仅 @我 时回复", @"回复延迟(秒)", @"冷却时间(秒)", @"回复最大长度", @"白名单会话", @"触发关键词"],
         @[@"当前人设", @"编辑全局人设", @"新增自定义人设", @"管理自定义人设"],
         @[@"上下文历史条数", @"从微信补拉历史", @"启用聊天总结", @"总结触发词", @"总结条数", @"总结不发到群内", @"总结提示词"],
@@ -164,6 +165,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
                 case 4: return [NSString stringWithFormat:@"%.2f", c.temperature];
                 case 5: return [NSString stringWithFormat:@"%ld", (long)c.maxTokens];
                 case 6: return [NSString stringWithFormat:@"%.0f", c.timeout];
+                case 7: return @"点击测试";
                 default: return @"";
             }
         case 1:
@@ -271,6 +273,25 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
             } break;
             case 6: { editNumber(@"请求超时(秒)", c.timeout, ^(double v){ c.timeout = MAX(10, v); });
             } break;
+            case 7: {
+                UIAlertController *al = [UIAlertController alertControllerWithTitle:@"API 连通测试"
+                    message:@"正在向当前接口发送测试请求…" preferredStyle:UIAlertControllerStyleAlert];
+                UIActivityIndicatorView *spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+                spin.frame = CGRectMake(0, 0, 24, 24);
+                [spin startAnimating];
+                [al.view addSubview:spin];
+                [al addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
+                [self presentViewController:al animated:YES completion:nil];
+                [[WAAIClient shared] testConnectionWithCompletion:^(BOOL ok, NSString *message) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [spin stopAnimating];
+                        [spin removeFromSuperview];
+                        al.title = ok ? @"连通成功" : @"连通失败";
+                        al.message = message;
+                    });
+                }];
+                break;
+            }
         }
         return;
     }

@@ -3,10 +3,13 @@ import struct, sys, re, hashlib
 BAD_WORDS = [b'jailbreak', b'JailBreak', b'Cydia', b'Substrate', b'MobileSubstrate']
 REQUIRED = [
     b'AsyncOnAddMsg:MsgWrap:', b'AddMsg:MsgWrap:', b'GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:',
-    b'GetMsgByCreateTime', b'MMServiceCenter', b'CMessageMgr', b'CMessageWrap', b'NewSettingViewController',
-    b'reloadTableData', b'insertSection:At:', b'chat/completions', b'Authorization', b'choices',
+    b'GetMsgByCreateTime', b'MMServiceCenter', b'CMessageMgr', b'CMessageWrap',
+    b'ChatRoomInfoViewController', b'ContactInfoViewController', b'switchCellForSel:target:title:on:',
+    b'reloadTableData', b'chat/completions', b'Authorization', b'choices',
     'AI'.encode('utf-16-le'), 'API'.encode('utf-16-le'), '人设'.encode('utf-16-le'),
     '聊天总结'.encode('utf-16-le'), '白名单会话'.encode('utf-16-le'),
+    '启用 AI 助手'.encode('utf-16-le'), '测试 AI 接口连通性'.encode('utf-16-le'),
+    '测试 API 连通性'.encode('utf-16-le'),
 ]
 
 def main(path):

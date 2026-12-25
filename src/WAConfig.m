@@ -289,6 +289,16 @@ static NSString * const kWADefaultSummaryPrompt =
     return NO;
 }
 
+- (void)setSessionEnabled:(NSString *)session enabled:(BOOL)enabled {
+    if (!session.length) return;
+    NSMutableArray *arr = [NSMutableArray arrayWithArray:self.allowedSessions];
+    [arr removeObject:session];
+    if (enabled) [arr addObject:session];
+    self.allowedSessions = arr;
+    [self save];
+    WA_LOG(@"会话 %@ AI 开关已%@", session, enabled ? @"开启" : @"关闭");
+}
+
 - (BOOL)matchesKeyword:(NSString *)text {
     if (self.keywords.count == 0) return YES;
     for (NSString *kw in self.keywords) {

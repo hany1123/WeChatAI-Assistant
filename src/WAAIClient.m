@@ -109,6 +109,24 @@
     [task resume];
 }
 
+- (void)testConnectionWithCompletion:(void (^)(BOOL ok, NSString *message))completion {
+    NSDate *start = [NSDate date];
+    NSArray *payload = @[
+        @{@"role": @"system", @"content": @"你是一个连通性测试端点，只回复 OK。"},
+        @{@"role": @"user", @"content": @"ping"}
+    ];
+    [self postMessages:payload systemPrompt:@"连通性测试" maxTokens:16 completion:^(NSString *text, NSError *error) {
+        double elapsed = -[start timeIntervalSinceNow];
+        if (error) {
+            if (completion) completion(NO, [NSString stringWithFormat:@"连通失败（%.1fs）：%@", elapsed, error.localizedDescription]);
+            return;
+        }
+        NSString *preview = text.length > 80 ? [text substringToIndex:80] : text;
+        if (completion) completion(YES, [NSString stringWithFormat:@"连通成功（%.1fs）\n模型：%@\n地址：%@\n返回：%@",
+                                         elapsed, WAConfig.shared.model, [self endpointURL], preview]);
+    }];
+}
+
 - (void)chatForSession:(NSString *)session
              onMessage:(WAMessage *)trigger
             completion:(void (^)(NSString *reply, NSError *error))completion {

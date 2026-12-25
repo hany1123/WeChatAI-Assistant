@@ -2,12 +2,12 @@
 #import "WAConfig.h"
 #import "WAAIClient.h"
 #import "WASettingsUI.h"
+#import "WAChatInfoToggle.h"
 
 static IMP gOrigAsyncOnAddMsg = NULL;
 static IMP gOrigAddMsg = NULL;
 static IMP gOrigOnAddMsg = NULL;
 static IMP gOrigAsyncOnAddMsgForSession = NULL;
-static IMP gOrigReloadTableData = NULL;
 
 static void WAAsyncOnAddMsg(id self, SEL _cmd, id arg1, id wrap) {
     if (gOrigAsyncOnAddMsg) ((void (*)(id, SEL, id, id))gOrigAsyncOnAddMsg)(self, _cmd, arg1, wrap);
@@ -31,12 +31,6 @@ static void WAAsyncOnAddMsgForSession(id self, SEL _cmd, id arg1, id wrap, BOOL 
     if (gOrigAsyncOnAddMsgForSession) ((void (*)(id, SEL, id, id, BOOL))gOrigAsyncOnAddMsgForSession)(self, _cmd, arg1, wrap, notify);
     @try { [[WACore shared] handleIncomingWrap:wrap sessionHint:WAStringOrEmpty(arg1) isOutgoingHook:NO]; }
     @catch (NSException *e) { WA_LOG(@"处理 AsyncOnAddMsgForSession 异常: %@", e.reason); }
-}
-
-static void WAReloadTableData(id self, SEL _cmd) {
-    if (gOrigReloadTableData) ((void (*)(id, SEL))gOrigReloadTableData)(self, _cmd);
-    @try { [WASettingsUI injectEntryIntoSettingsController:self]; }
-    @catch (NSException *e) { WA_LOG(@"设置页入口注入异常: %@", e.reason); }
 }
 
 static void WAInstallHook(Class cls, SEL sel, IMP replacement, IMP *originOut) {
@@ -134,8 +128,7 @@ NSString *WAFindCurrentChatSession(void) {
     WAInstallHook(msgMgr, @selector(AddMsg:MsgWrap:), (IMP)WAAddMsg, &gOrigAddMsg);
     WAInstallHook(msgMgr, @selector(OnAddMsg:MsgWrap:), (IMP)WAOnAddMsg, &gOrigOnAddMsg);
     WAInstallHook(msgMgr, @selector(AsyncOnAddMsgForSession:MsgWrap:NewMsgArriveNotify:), (IMP)WAAsyncOnAddMsgForSession, &gOrigAsyncOnAddMsgForSession);
-    Class settingVC = objc_getClass("NewSettingViewController");
-    WAInstallHook(settingVC, @selector(reloadTableData), (IMP)WAReloadTableData, &gOrigReloadTableData);
+    [WAChatInfoToggle install];
     if (WAConfig.shared.floatingButton) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [WASettingsUI showFloatingButtonIfNeeded];

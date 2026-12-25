@@ -10,4 +10,5 @@
                    count:(NSInteger)count
               completion:(void (^)(NSString *summary, NSError *error))completion;
 - (NSString *)endpointURL;
+- (void)testConnectionWithCompletion:(void (^)(BOOL ok, NSString *message))completion;
 @end

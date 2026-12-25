@@ -54,6 +54,7 @@
 - (WAPersona *)personaWithId:(NSString *)pid;
 - (NSString *)systemPromptForSession:(NSString *)session;
 - (BOOL)isSessionAllowed:(NSString *)session;
+- (void)setSessionEnabled:(NSString *)session enabled:(BOOL)enabled;
 - (BOOL)matchesKeyword:(NSString *)text;
 - (NSDictionary *)toDict;
 @end
