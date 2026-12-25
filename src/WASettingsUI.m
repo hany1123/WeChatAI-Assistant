@@ -137,10 +137,10 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     self.titles = @[@"总开关与 API", @"自动回复", @"人设", @"历史与聊天总结", @"工具与会话"];
     self.rows = @[
         @[@"启用插件", @"API 地址 (Base URL)", @"API Key", @"模型名称", @"温度", @"最大 Token", @"请求超时(秒)", @"测试 API 连通性"],
-        @[@"启用自动回复", @"允许群聊回复", @"群聊仅 @我 时回复", @"回复延迟(秒)", @"冷却时间(秒)", @"回复最大长度", @"白名单会话", @"触发关键词"],
+        @[@"启用自动回复", @"允许群聊回复", @"群聊仅 @我 时回复", @"回复延迟(秒)", @"冷却时间(秒)", @"回复最大长度", @"仅指定白名单会话", @"白名单会话", @"触发关键词"],
         @[@"当前人设", @"编辑全局人设", @"新增自定义人设", @"管理自定义人设"],
         @[@"上下文历史条数", @"从微信补拉历史", @"启用聊天总结", @"总结触发词", @"总结条数", @"总结不发到群内", @"总结提示词"],
-        @[@"添加当前聊天到白名单", @"导入当前聊天历史", @"立即总结当前聊天", @"清空当前聊天历史", @"导出配置 JSON", @"重新加载配置文件"]
+        @[@"添加当前聊天到白名单", @"导入当前聊天历史", @"立即总结当前聊天", @"清空当前聊天历史", @"导出配置 JSON", @"重新加载配置文件", @"查看诊断日志"]
     ];
     [self refresh];
 }
@@ -176,8 +176,9 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
                 case 3: return [NSString stringWithFormat:@"%.1f", c.replyDelaySeconds];
                 case 4: return [NSString stringWithFormat:@"%.0f", c.cooldownSeconds];
                 case 5: return [NSString stringWithFormat:@"%ld", (long)c.replyMaxLength];
-                case 6: return [NSString stringWithFormat:@"%lu 个会话", (unsigned long)c.allowedSessions.count];
-                case 7: return c.keywords.count ? [c.keywords componentsJoinedByString:@","] : @"全部消息";
+                case 6: return c.whitelistMode ? @"开（仅白名单）" : @"关（全部会话）";
+                case 7: return [NSString stringWithFormat:@"%lu 个会话", (unsigned long)c.allowedSessions.count];
+                case 8: return c.keywords.count ? [c.keywords componentsJoinedByString:@","] : @"全部消息";
                 default: return @"";
             }
         case 2:
@@ -309,10 +310,10 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
             } break;
             case 5: { editNumber(@"回复最大长度", c.replyMaxLength, ^(double v){ c.replyMaxLength = (NSInteger)MAX(0, v); });
             } break;
-            case 6: {
-                NSMutableString *msg = [NSMutableString stringWithString:@"每行一个会话 ID（wxid_xxx 或 群id@chatroom）\n当前：\n"];
-                for (NSString *s in c.allowedSessions) [msg appendFormat:@"%@\n", s];
-                editText(@"白名单会话", [c.allowedSessions componentsJoinedByString:@"\n"], NO, ^(NSString *s) {
+            case 6: { toggle(@"仅指定白名单会话", c.whitelistMode, ^(BOOL v){ c.whitelistMode = v; });
+            } break;
+            case 7: {
+                editText(@"白名单会话（每行一个 wxid_xxx 或 群id@chatroom）", [c.allowedSessions componentsJoinedByString:@"\n"], NO, ^(NSString *s) {
                     NSMutableArray *arr = [NSMutableArray array];
                     for (NSString *line in [s componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
                         NSString *t = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
@@ -322,7 +323,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
                 });
                 break;
             }
-            case 7: {
+            case 8: {
                 editText(@"触发关键词（逗号分隔，留空=全部）", [c.keywords componentsJoinedByString:@","], NO, ^(NSString *s) {
                     NSMutableArray *arr = [NSMutableArray array];
                     for (NSString *t in [s componentsSeparatedByString:@","]) {
@@ -424,12 +425,10 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
         switch (indexPath.row) {
             case 0: {
                 if (!cur.length) { [self alertMessage:@"当前不在聊天页面"]; return; }
-                if ([c isSessionAllowed:cur]) { [self alertMessage:@"当前会话已在白名单中"]; return; }
-                NSMutableArray *arr = [NSMutableArray arrayWithArray:c.allowedSessions];
-                [arr addObject:cur];
-                c.allowedSessions = arr;
+                if ([c isSessionAllowed:cur]) { [self alertMessage:@"当前会话已启用 AI"]; return; }
+                [c setSessionEnabled:cur enabled:YES];
                 done();
-                [self alertMessage:[NSString stringWithFormat:@"已添加：%@", cur]];
+                [self alertMessage:[NSString stringWithFormat:@"已启用：%@", cur]];
                 break;
             }
             case 1: {
@@ -463,6 +462,9 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
                 [c load];
                 [self refresh];
                 [self alertMessage:@"已重新读取配置文件"];
+                break;
+            case 6:
+                [self alertMessage:WADiagReadTail()];
                 break;
         }
     }

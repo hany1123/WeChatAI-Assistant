@@ -1,76 +1,145 @@
+// v1.3: 运行时探测宿主聊天详情类（已知 ChatRoomInfoViewController / ContactInfoViewController），
+// 不再硬编码类名，避免 8.0.75 页面类覆写 reloadTableData 时漏 hook。
 #import "WAChatInfoToggle.h"
 #import "WAConfig.h"
 #import "WAAIClient.h"
 #import "WACore.h"
 
-static IMP gOrigRoomReload = NULL;
-static IMP gOrigContactReload = NULL;
-static char kWAChatInfoInjectedKey;
+static NSMutableDictionary<NSString *, NSValue *> *gOrigReloads = nil;
+static char kWASectionInjectedKey;
 
-static Class WAFindClassWithClassMethod(SEL sel) {
+static BOOL WASessionLooksValid(NSString *s) {
+    if (s.length < 6 || s.length > 128) return NO;
+    if ([s containsString:@"@chatroom"]) return YES;
+    if ([s hasPrefix:@"wxid_"]) return YES;
+    if ([s hasPrefix:@"gh_"]) return YES;
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"];
+    return ([s rangeOfCharacterFromSet:[allowed invertedSet]].location == NSNotFound);
+}
+
+static BOOL WAIsViewControllerClass(Class cls) {
+    Class cur = cls;
+    while (cur) {
+        if (cur == [UIViewController class]) return YES;
+        cur = class_getSuperclass(cur);
+    }
+    return NO;
+}
+
+static BOOL WAHasOwnMethod(Class cls, SEL sel) {
+    unsigned int cnt = 0;
+    Method *ms = class_copyMethodList(cls, &cnt);
+    BOOL found = NO;
+    for (unsigned int i = 0; i < cnt; i++) {
+        if (method_getName(ms[i]) == sel) { found = YES; break; }
+    }
+    free(ms);
+    return found;
+}
+
+static Class WAFindClassWithSelector(SEL sel, BOOL classMethod) {
     int count = objc_getClassList(NULL, 0);
     if (count <= 0) return Nil;
     Class *list = (Class *)malloc(sizeof(Class) * count);
     objc_getClassList(list, count);
     Class found = Nil;
     for (int i = 0; i < count; i++) {
-        if (class_getClassMethod(list[i], sel)) { found = list[i]; break; }
+        Method m = classMethod ? class_getClassMethod(list[i], sel) : class_getInstanceMethod(list[i], sel);
+        if (m) { found = list[i]; break; }
     }
     free(list);
     return found;
 }
 
+static void WAScanObjectForSession(id obj, int depth, NSMutableSet *visited, NSMutableArray<NSString *> *out) {
+    if (!obj || depth > 3 || out.count >= 6) return;
+    if ([obj isKindOfClass:[NSString class]]) {
+        if (WASessionLooksValid((NSString *)obj)) [out addObject:(NSString *)obj];
+        return;
+    }
+    if ([obj isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)obj) WAScanObjectForSession(item, depth + 1, visited, out);
+        return;
+    }
+    if ([obj isKindOfClass:[NSDictionary class]]) {
+        for (id key in (NSDictionary *)obj) WAScanObjectForSession(((NSDictionary *)obj)[key], depth + 1, visited, out);
+        return;
+    }
+    if ([obj isKindOfClass:[NSNumber class]] || [obj isKindOfClass:[NSDate class]] ||
+        [obj isKindOfClass:[NSData class]] || [obj isKindOfClass:[UIView class]]) return;
+    NSString *addr = [NSString stringWithFormat:@"%p", obj];
+    if ([visited containsObject:addr]) return;
+    [visited addObject:addr];
+
+    unsigned int cnt = 0;
+    Ivar *ivars = class_copyIvarList([obj class], &cnt);
+    for (unsigned int i = 0; i < cnt; i++) {
+        const char *enc = ivar_getTypeEncoding(ivars[i]);
+        if (!enc || enc[0] != '@') continue;
+        id val = nil;
+        @try { val = object_getIvar(obj, ivars[i]); } @catch (NSException *e) { continue; }
+        WAScanObjectForSession(val, depth + 1, visited, out);
+    }
+    free(ivars);
+}
+
 static NSString *WAExtractSession(id vc) {
     NSArray<NSString *> *keys = @[@"m_nsChatName", @"m_nsChatRoomUserName", @"m_nsUsrName",
-                                  @"m_chatName", @"m_sessionName", @"m_nsUserName"];
+                                  @"m_chatName", @"m_sessionName", @"m_nsUserName", @"m_contact",
+                                  @"m_chatRoomContact", @"m_chatInfo", @"m_contactInfo"];
     for (NSString *k in keys) {
         @try {
             id v = [vc valueForKey:k];
-            if ([v isKindOfClass:[NSString class]] && [v length] > 0) return v;
+            if ([v isKindOfClass:[NSString class]] && WASessionLooksValid(v)) return v;
+            if ([v isKindOfClass:[NSObject class]]) {
+                NSMutableArray<NSString *> *found = [NSMutableArray array];
+                WAScanObjectForSession(v, 0, [NSMutableSet set], found);
+                if (found.count) return found.firstObject;
+            }
         } @catch (NSException *e) {}
     }
-    @try {
-        id contact = [vc valueForKey:@"m_contact"];
-        if (!contact) contact = [vc valueForKey:@"m_chatRoomContact"];
-        if (contact) {
-            NSString *v = [contact valueForKey:@"m_nsUsrName"];
-            if (v.length) return v;
-        }
-    } @catch (NSException *e) {}
+    NSMutableArray<NSString *> *found = [NSMutableArray array];
+    WAScanObjectForSession(vc, 0, [NSMutableSet set], found);
+    if (found.count) return found.firstObject;
     return WAFindCurrentChatSession();
 }
 
-// 从 m_tableViewInfo 的 ivar 中直接取得已存在的 section 对象，避免硬编码私有类名
 static id WAExtractExistingSection(id tableViewInfo) {
+    if (!tableViewInfo) return nil;
     unsigned int cnt = 0;
     Ivar *ivars = class_copyIvarList([tableViewInfo class], &cnt);
     id found = nil;
     for (unsigned int i = 0; i < cnt; i++) {
         const char *enc = ivar_getTypeEncoding(ivars[i]);
-        if (enc && strchr(enc, '@')) {
-            id val = object_getIvar(tableViewInfo, ivars[i]);
+        if (enc && enc[0] == '@') {
+            id val = nil;
+            @try { val = object_getIvar(tableViewInfo, ivars[i]); } @catch (NSException *e) { continue; }
             if ([val isKindOfClass:[NSArray class]] && [(NSArray *)val count] > 0) {
-                id first = [(NSArray *)val firstObject];
-                if (first && [first respondsToSelector:@selector(addCell:)]) { found = first; break; }
+                for (id item in (NSArray *)val) {
+                    if (item && [item respondsToSelector:@selector(addCell:)]) { found = item; break; }
+                }
             }
+            if (found) break;
         }
     }
     free(ivars);
     if (!found) {
-        for (NSString *k in @[@"m_sections", @"sections", @"m_sectionArr", @"m_arrSections"]) {
+        for (NSString *k in @[@"m_sections", @"sections", @"m_sectionArr", @"m_arrSections", @"m_tableSections"]) {
             @try {
                 id arr = [tableViewInfo valueForKey:k];
-                if ([arr isKindOfClass:[NSArray class]] && [(NSArray *)arr count] > 0) {
-                    id first = [(NSArray *)arr firstObject];
-                    if (first && [first respondsToSelector:@selector(addCell:)]) { found = first; break; }
+                if ([arr isKindOfClass:[NSArray class]]) {
+                    for (id item in (NSArray *)arr) {
+                        if (item && [item respondsToSelector:@selector(addCell:)]) { found = item; break; }
+                    }
                 }
             } @catch (NSException *e) {}
+            if (found) break;
         }
     }
     return found;
 }
 
-// 参数按 uintptr_t 接收，兼容宿主传 UISwitch / NSNumber / BOOL 标量三种形式
 static void WAToggleAIAssistant(id self, SEL _cmd, uintptr_t arg) {
     BOOL on = NO;
     if (arg == 0 || arg == 1) {
@@ -79,8 +148,10 @@ static void WAToggleAIAssistant(id self, SEL _cmd, uintptr_t arg) {
         id obj = (__bridge id)(void *)arg;
         if ([obj isKindOfClass:[NSNumber class]]) on = [obj boolValue];
         else if ([obj isKindOfClass:[UISwitch class]]) on = [(UISwitch *)obj isOn];
+        else on = YES;
     }
     NSString *session = WAExtractSession(self);
+    WADiagLog(@"聊天详情开关触发: on=%d session=%@", on, session ?: @"nil");
     if (session.length) {
         [[WAConfig shared] setSessionEnabled:session enabled:on];
     }
@@ -107,50 +178,68 @@ static void WARunConnectionTest(id self, SEL _cmd) {
     }];
 }
 
-static void WARoomInfoReload(id self, SEL _cmd) {
-    if (gOrigRoomReload) ((void (*)(id, SEL))gOrigRoomReload)(self, _cmd);
-    @try { [WAChatInfoToggle injectIntoController:self]; }
-    @catch (NSException *e) { WA_LOG(@"群聊信息页注入开关异常: %@", e.reason); }
-}
-
-static void WAContactInfoReload(id self, SEL _cmd) {
-    if (gOrigContactReload) ((void (*)(id, SEL))gOrigContactReload)(self, _cmd);
-    @try { [WAChatInfoToggle injectIntoController:self]; }
-    @catch (NSException *e) { WA_LOG(@"聊天信息页注入开关异常: %@", e.reason); }
-}
-
-static void WAInstallChatInfoHook(const char *className, IMP replacement, IMP *originOut) {
-    Class cls = objc_getClass(className);
-    if (!cls) {
-        WA_LOG(@"未找到类 %s，跳过聊天信息页 hook", className);
-        return;
+static void WAChatInfoReloadIMP(id self, SEL _cmd) {
+    NSString *key = NSStringFromClass([self class]);
+    NSValue *origVal = gOrigReloads[key];
+    if (origVal) {
+        IMP orig = (IMP)[origVal pointerValue];
+        if (orig) ((void (*)(id, SEL))orig)(self, _cmd);
     }
+    @try { [WAChatInfoToggle injectIntoController:self]; }
+    @catch (NSException *e) { WADiagLog(@"聊天详情注入异常(%@): %@", key, e.reason); }
+}
+
+static void WAInstallChatInfoHooks(void) {
+    gOrigReloads = [NSMutableDictionary dictionary];
     SEL sel = @selector(reloadTableData);
-    Method m = class_getInstanceMethod(cls, sel);
-    if (!m) {
-        WA_LOG(@"类 %s 无 reloadTableData，跳过", className);
-        return;
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return;
+    Class *list = (Class *)malloc(sizeof(Class) * count);
+    objc_getClassList(list, count);
+    int installed = 0;
+    for (int i = 0; i < count; i++) {
+        Class cls = list[i];
+        NSString *name = NSStringFromClass(cls);
+        if (!WAIsViewControllerClass(cls)) continue;
+        if (![name containsString:@"Info"] && ![name containsString:@"Detail"] && ![name containsString:@"Chat"]) continue;
+        if (!class_getInstanceVariable(cls, "m_tableViewInfo")) continue;
+        if (!WAHasOwnMethod(cls, sel)) continue;
+        Method m = class_getInstanceMethod(cls, sel);
+        IMP orig = method_getImplementation(m);
+        if (!orig || orig == (IMP)WAChatInfoReloadIMP) continue;
+        gOrigReloads[name] = [NSValue valueWithPointer:orig];
+        class_replaceMethod(cls, sel, (IMP)WAChatInfoReloadIMP, method_getTypeEncoding(m));
+        installed++;
+        WADiagLog(@"hook 聊天详情类: %@", name);
     }
-    IMP orig = method_getImplementation(m);
-    if (orig == replacement) return;
-    if (originOut) *originOut = orig;
-    class_replaceMethod(cls, sel, replacement, method_getTypeEncoding(m));
-    WA_LOG(@"已安装聊天信息页 hook: %s", className);
+    free(list);
+    WADiagLog(@"聊天详情 hook 安装完成: %d 个类", installed);
 }
 
 @implementation WAChatInfoToggle
 
 + (void)install {
-    WAInstallChatInfoHook("ChatRoomInfoViewController", (IMP)WARoomInfoReload, &gOrigRoomReload);
-    WAInstallChatInfoHook("ContactInfoViewController", (IMP)WAContactInfoReload, &gOrigContactReload);
+    WAInstallChatInfoHooks();
 }
 
 + (void)injectIntoController:(id)vc {
     if (!vc || ![vc isKindOfClass:[UIViewController class]]) return;
-    if (objc_getAssociatedObject(vc, &kWAChatInfoInjectedKey)) return;
     NSString *session = WAExtractSession(vc);
-    if (!session.length) return;
-    objc_setAssociatedObject(vc, &kWAChatInfoInjectedKey, session, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!session.length) {
+        WADiagLog(@"聊天详情跳过(未提取到会话): %@", NSStringFromClass([vc class]));
+        return;
+    }
+
+    id tableViewInfo = nil;
+    @try { tableViewInfo = [vc valueForKey:@"m_tableViewInfo"]; } @catch (NSException *e) {}
+    id section = WAExtractExistingSection(tableViewInfo);
+    if (!section) {
+        WADiagLog(@"聊天详情跳过(无可用 section): %@ session=%@", NSStringFromClass([vc class]), session);
+        return;
+    }
+    // 标记挂在 section 对象上：宿主重建 section 后可自动重插，同一 section 不会重复插入
+    if (objc_getAssociatedObject(section, &kWASectionInjectedKey)) return;
+    objc_setAssociatedObject(section, &kWASectionInjectedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     Class cls = [vc class];
     SEL toggleSel = @selector(waToggleAIAssistant:);
@@ -163,35 +252,55 @@ static void WAInstallChatInfoHook(const char *className, IMP replacement, IMP *o
     }
 
     @try {
-        id tableViewInfo = [vc valueForKey:@"m_tableViewInfo"];
-        id section = tableViewInfo ? WAExtractExistingSection(tableViewInfo) : nil;
-        if (!section) {
-            WA_LOG(@"聊天信息页未取到可用 section: %@", session);
-            return;
-        }
         SEL switchCellSel = @selector(switchCellForSel:target:title:on:);
         SEL normalCellSel = @selector(normalCellForSel:target:title:accessoryType:);
-        Class switchCls = WAFindClassWithClassMethod(switchCellSel);
-        Class normalCls = WAFindClassWithClassMethod(normalCellSel);
+        Class switchCls = WAFindClassWithSelector(switchCellSel, YES);
+        Class normalCls = WAFindClassWithSelector(normalCellSel, YES);
 
+        BOOL inserted = NO;
         if (switchCls) {
             BOOL on = [[WAConfig shared] isSessionAllowed:session];
             id cell = ((id (*)(id, SEL, SEL, id, NSString *, BOOL))objc_msgSend)
                 (switchCls, switchCellSel, toggleSel, vc, @"启用 AI 助手", on);
-            if (cell) [section performSelector:@selector(addCell:) withObject:cell];
+            if (cell) {
+                ((void (*)(id, SEL, id))objc_msgSend)(section, @selector(addCell:), cell);
+                inserted = YES;
+            }
+        } else {
+            // 降级：原生 UITableViewCell + UISwitch，保证开关始终可见
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+            cell.textLabel.text = @"启用 AI 助手";
+            UISwitch *sw = [[UISwitch alloc] init];
+            sw.on = [[WAConfig shared] isSessionAllowed:session];
+            [sw addTarget:vc action:toggleSel forControlEvents:UIControlEventValueChanged];
+            cell.accessoryView = sw;
+            ((void (*)(id, SEL, id))objc_msgSend)(section, @selector(addCell:), cell);
+            inserted = YES;
+            WADiagLog(@"聊天详情使用降级 UISwitch 单元格");
         }
         if (normalCls) {
             id testCell = ((id (*)(id, SEL, SEL, id, NSString *, NSInteger))objc_msgSend)
                 (normalCls, normalCellSel, testSel, vc, @"测试 AI 接口连通性", 1);
-            if (testCell) [section performSelector:@selector(addCell:) withObject:testCell];
+            if (testCell) ((void (*)(id, SEL, id))objc_msgSend)(section, @selector(addCell:), testCell);
+        } else {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+            cell.textLabel.text = @"测试 AI 接口连通性";
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:vc action:testSel];
+            [cell addGestureRecognizer:tap];
+            ((void (*)(id, SEL, id))objc_msgSend)(section, @selector(addCell:), cell);
         }
         id tableView = [tableViewInfo respondsToSelector:@selector(getTableView)] ?
-            [tableViewInfo performSelector:@selector(getTableView)] : nil;
-        if ([tableView respondsToSelector:@selector(reloadData)]) [tableView performSelector:@selector(reloadData)];
-        WA_LOG(@"聊天信息页已插入开关与连通测试: %@ (switchCls=%@, normalCls=%@)",
-               session, switchCls ? NSStringFromClass(switchCls) : @"nil", normalCls ? NSStringFromClass(normalCls) : @"nil");
+            ((id (*)(id, SEL))objc_msgSend)(tableViewInfo, @selector(getTableView)) : nil;
+        if ([tableView respondsToSelector:@selector(reloadData)]) {
+            ((void (*)(id, SEL))objc_msgSend)(tableView, @selector(reloadData));
+        }
+        WADiagLog(@"聊天详情已插入: %@ session=%@ section=%@ switchCls=%@ normalCls=%@",
+                  inserted ? @"成功" : @"部分", session, NSStringFromClass([section class]),
+                  switchCls ? NSStringFromClass(switchCls) : @"fallback",
+                  normalCls ? NSStringFromClass(normalCls) : @"fallback");
     } @catch (NSException *e) {
-        WA_LOG(@"聊天信息页注入异常: %@", e.reason);
+        WADiagLog(@"聊天详情单元格构造异常: %@", e.reason);
     }
 }
 

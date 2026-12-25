@@ -45,7 +45,7 @@
     WAConfig *cfg = WAConfig.shared;
     if (!cfg.apiKey.length && [cfg.baseURL containsString:@"api."]) {
         if (completion) completion(nil, [NSError errorWithDomain:@"WAAI" code:2 userInfo:
-            @{NSLocalizedDescriptionKey: @"尚未填写 API Key，请在「设置 - AI 助手 - API 配置」中填写"}]);
+            @{NSLocalizedDescriptionKey: @"尚未填写 API Key，请在「插件 - WeChat AI 助手 - API Key」中填写"}]);
         return;
     }
     NSMutableDictionary *body = [NSMutableDictionary dictionary];
@@ -79,6 +79,7 @@
     NSURLSessionDataTask *task = [session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         [session finishTasksAndInvalidate];
         if (error) {
+            WADiagLog(@"API 网络失败: %@ | %@", [self endpointURL], error.localizedDescription);
             WA_LOG(@"API 请求失败(第1次): %@", error.localizedDescription);
             if (completion) completion(nil, error);
             return;
@@ -87,6 +88,7 @@
         NSInteger code = http ? http.statusCode : 0;
         NSString *respText = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
         if (code < 200 || code >= 300) {
+            WADiagLog(@"API HTTP %ld: %@", (long)code, [respText substringToIndex:MIN(respText.length, 240)]);
             WA_LOG(@"API HTTP %ld: %@", (long)code, [respText substringToIndex:MIN(respText.length, 400)]);
             if (completion) completion(nil, [NSError errorWithDomain:@"WAAI" code:code userInfo:
                 @{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"接口返回 HTTP %ld：%@", (long)code,
@@ -118,10 +120,12 @@
     [self postMessages:payload systemPrompt:@"连通性测试" maxTokens:16 completion:^(NSString *text, NSError *error) {
         double elapsed = -[start timeIntervalSinceNow];
         if (error) {
+            WADiagLog(@"连通测试失败（%.1fs）: %@", elapsed, error.localizedDescription);
             if (completion) completion(NO, [NSString stringWithFormat:@"连通失败（%.1fs）：%@", elapsed, error.localizedDescription]);
             return;
         }
         NSString *preview = text.length > 80 ? [text substringToIndex:80] : text;
+        WADiagLog(@"连通测试成功（%.1fs）模型=%@ 地址=%@", elapsed, WAConfig.shared.model, [self endpointURL]);
         if (completion) completion(YES, [NSString stringWithFormat:@"连通成功（%.1fs）\n模型：%@\n地址：%@\n返回：%@",
                                          elapsed, WAConfig.shared.model, [self endpointURL], preview]);
     }];

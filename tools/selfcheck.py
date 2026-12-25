@@ -9,8 +9,10 @@ bad = ['jailbreak', 'JailBreak', 'Cydia', 'Substrate', '%hook', 'MSHook', 'HBLog
 needles = ['AsyncOnAddMsg:MsgWrap:', 'AddMsg:MsgWrap:', 'GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:',
            'ChatRoomInfoViewController', 'ContactInfoViewController', 'WCPluginsMgr',
            'registerControllerWithTitle:version:controller:',
-           'switchCellForSel:target:title:on:', 'reloadTableData', 'chat/completions',
-           'constructor', 'AI 助手', 'API Key', '人设', '聊天总结', '测试 API 连通性', '启用 AI 助手']
+           'switchCellForSel:target:title:on:', 'reloadTableData', 'm_tableViewInfo',
+           'chat/completions', 'constructor', 'WADiagLog', 'whitelistMode',
+           'AI 助手', 'API Key', '人设', '聊天总结', '测试 API 连通性', '启用 AI 助手',
+           '仅指定白名单会话', '查看诊断日志', '测试 AI 接口连通性']
 
 all_text = ''
 problems = []

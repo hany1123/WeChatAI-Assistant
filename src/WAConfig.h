@@ -30,7 +30,9 @@
 @property (nonatomic, assign) double replyDelaySeconds;
 @property (nonatomic, assign) double cooldownSeconds;
 @property (nonatomic, assign) NSInteger replyMaxLength;
+@property (nonatomic, assign) BOOL whitelistMode;
 @property (nonatomic, copy) NSArray<NSString *> *allowedSessions;
+@property (nonatomic, copy) NSArray<NSString *> *disabledSessions;
 @property (nonatomic, copy) NSArray<NSString *> *keywords;
 
 @property (nonatomic, copy) NSString *globalPersonaPrompt;

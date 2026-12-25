@@ -72,7 +72,9 @@ static NSString * const kWADefaultSummaryPrompt =
     self.replyDelaySeconds = 1.5;
     self.cooldownSeconds = 8;
     self.replyMaxLength = 500;
+    self.whitelistMode = NO;
     self.allowedSessions = @[];
+    self.disabledSessions = @[];
     self.keywords = @[];
 
     self.globalPersonaPrompt = kWADefaultGlobalPersona;
@@ -125,7 +127,9 @@ static NSString * const kWADefaultSummaryPrompt =
             @"delaySeconds": @(self.replyDelaySeconds),
             @"cooldownSeconds": @(self.cooldownSeconds),
             @"maxLength": @(self.replyMaxLength),
+            @"whitelistMode": @(self.whitelistMode),
             @"sessions": self.allowedSessions,
+            @"disabledSessions": self.disabledSessions,
             @"keywords": self.keywords
         },
         @"persona": @{
@@ -180,6 +184,7 @@ static NSString * const kWADefaultSummaryPrompt =
         if (reply[@"delaySeconds"]) self.replyDelaySeconds = [reply[@"delaySeconds"] doubleValue];
         if (reply[@"cooldownSeconds"]) self.cooldownSeconds = [reply[@"cooldownSeconds"] doubleValue];
         if (reply[@"maxLength"]) self.replyMaxLength = [reply[@"maxLength"] integerValue];
+        if (reply[@"whitelistMode"]) self.whitelistMode = [reply[@"whitelistMode"] boolValue];
         if ([reply[@"sessions"] isKindOfClass:[NSArray class]]) {
             NSMutableArray *arr = [NSMutableArray array];
             for (id x in reply[@"sessions"]) {
@@ -187,6 +192,14 @@ static NSString * const kWADefaultSummaryPrompt =
                 if (s.length) [arr addObject:s];
             }
             self.allowedSessions = arr;
+        }
+        if ([reply[@"disabledSessions"] isKindOfClass:[NSArray class]]) {
+            NSMutableArray *arr = [NSMutableArray array];
+            for (id x in reply[@"disabledSessions"]) {
+                NSString *s = WAStringOrEmpty(x);
+                if (s.length) [arr addObject:s];
+            }
+            self.disabledSessions = arr;
         }
         if ([reply[@"keywords"] isKindOfClass:[NSArray class]]) {
             NSMutableArray *arr = [NSMutableArray array];
@@ -283,19 +296,24 @@ static NSString * const kWADefaultSummaryPrompt =
 
 - (BOOL)isSessionAllowed:(NSString *)session {
     if (!session.length) return NO;
-    for (NSString *s in self.allowedSessions) {
-        if ([s isEqualToString:session]) return YES;
+    if (self.whitelistMode) {
+        return [self.allowedSessions containsObject:session];
     }
-    return NO;
+    return ![self.disabledSessions containsObject:session];
 }
 
 - (void)setSessionEnabled:(NSString *)session enabled:(BOOL)enabled {
     if (!session.length) return;
-    NSMutableArray *arr = [NSMutableArray arrayWithArray:self.allowedSessions];
-    [arr removeObject:session];
-    if (enabled) [arr addObject:session];
-    self.allowedSessions = arr;
+    NSMutableArray *allow = [NSMutableArray arrayWithArray:self.allowedSessions];
+    [allow removeObject:session];
+    if (enabled) [allow addObject:session];
+    self.allowedSessions = allow;
+    NSMutableArray *deny = [NSMutableArray arrayWithArray:self.disabledSessions];
+    [deny removeObject:session];
+    if (!enabled) [deny addObject:session];
+    self.disabledSessions = deny;
     [self save];
+    WADiagLog(@"会话 %@ AI 开关已%@ (白名单模式=%@)", session, enabled ? @"开启" : @"关闭", self.whitelistMode ? @"是" : @"否");
     WA_LOG(@"会话 %@ AI 开关已%@", session, enabled ? @"开启" : @"关闭");
 }
 

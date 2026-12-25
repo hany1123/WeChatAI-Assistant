@@ -37,6 +37,7 @@ static void WAInstallHook(Class cls, SEL sel, IMP replacement, IMP *originOut) {
     if (!cls || !sel || !replacement) return;
     Method m = class_getInstanceMethod(cls, sel);
     if (!m) {
+        WADiagLog(@"未找到选择器 %@ (类 %@)，跳过", NSStringFromSelector(sel), NSStringFromClass(cls));
         WA_LOG(@"未找到选择器 %@ (类 %@)，跳过", NSStringFromSelector(sel), NSStringFromClass(cls));
         return;
     }
@@ -44,37 +45,44 @@ static void WAInstallHook(Class cls, SEL sel, IMP replacement, IMP *originOut) {
     if (orig == replacement) return;
     if (originOut) *originOut = orig;
     class_replaceMethod(cls, sel, replacement, method_getTypeEncoding(m));
+    WADiagLog(@"已安装 hook: %@ %@", NSStringFromClass(cls), NSStringFromSelector(sel));
     WA_LOG(@"已安装 hook: %@ %@", NSStringFromClass(cls), NSStringFromSelector(sel));
+}
+
+static void WACollectViewControllers(UIViewController *vc, NSMutableSet *seen, NSMutableArray *out) {
+    if (!vc || [seen containsObject:vc]) return;
+    [seen addObject:vc];
+    [out addObject:vc];
+    if ([vc isKindOfClass:[UINavigationController class]]) {
+        for (UIViewController *c in ((UINavigationController *)vc).viewControllers) {
+            WACollectViewControllers(c, seen, out);
+        }
+    }
+    if ([vc isKindOfClass:[UITabBarController class]]) {
+        for (UIViewController *c in ((UITabBarController *)vc).viewControllers) {
+            WACollectViewControllers(c, seen, out);
+        }
+    }
+    for (UIViewController *c in vc.childViewControllers) WACollectViewControllers(c, seen, out);
+    if (vc.presentedViewController) WACollectViewControllers(vc.presentedViewController, seen, out);
 }
 
 NSString *WAFindCurrentChatSession(void) {
     Class chatVC = objc_getClass("BaseMsgContentViewController");
     if (!chatVC) return nil;
-    NSMutableArray<UIViewController *> *roots = [NSMutableArray array];
-    if (UIApplication.sharedApplication.keyWindow.rootViewController) {
-        [roots addObject:UIApplication.sharedApplication.keyWindow.rootViewController];
-    }
+    NSMutableArray<UIViewController *> *all = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
     for (UIWindow *w in UIApplication.sharedApplication.windows) {
-        if (w.rootViewController) [roots addObject:w.rootViewController];
+        WACollectViewControllers(w.rootViewController, seen, all);
     }
     UIViewController *found = nil;
-    for (UIViewController *base in roots) {
-        UIViewController *cur = base;
-        while (cur) {
-            if ([cur isKindOfClass:chatVC]) { found = cur; break; }
-            if (cur.presentedViewController) { cur = cur.presentedViewController; continue; }
-            if ([cur isKindOfClass:[UINavigationController class]]) {
-                cur = ((UINavigationController *)cur).topViewController;
-                continue;
-            }
-            break;
-        }
-        if (found) break;
+    for (UIViewController *vc in all) {
+        if ([vc isKindOfClass:chatVC]) { found = vc; break; }
     }
     if (!found) return nil;
     @try {
         if ([found respondsToSelector:@selector(GetChatName)]) {
-            NSString *name = [found performSelector:@selector(GetChatName)];
+            NSString *name = ((id (*)(id, SEL))objc_msgSend)(found, @selector(GetChatName));
             if (name.length) return name;
         }
         id contact = [found valueForKey:@"m_contact"];
@@ -174,6 +182,7 @@ NSString *WAFindCurrentChatSession(void) {
     NSString *session = [self resolveSessionFromHint:sessionHint wrap:wrap isSelf:m.isSelf];
     if (!session.length) return;
     m.session = session;
+    if (!m.isSelf) WADiagLog(@"收到文本消息: session=%@ len=%lu", session, (unsigned long)m.text.length);
 
     // 识别本插件刚发出的消息，避免自触发循环
     if (m.isSelf) {
@@ -208,11 +217,18 @@ NSString *WAFindCurrentChatSession(void) {
         return;
     }
 
-    if (!cfg.autoReplyEnabled || (!cfg.apiKey.length && [cfg.baseURL containsString:@"api."])) return;
-    if (![cfg isSessionAllowed:session]) return;
+    if (!cfg.autoReplyEnabled || (!cfg.apiKey.length && [cfg.baseURL containsString:@"api."])) {
+        WADiagLog(@"跳过: 自动回复关闭或 API Key 未填");
+        return;
+    }
+    if (![cfg isSessionAllowed:session]) {
+        WADiagLog(@"跳过: 会话未启用 %@", session);
+        return;
+    }
     if (isGroup && !cfg.allowGroups) return;
     if (isGroup && cfg.onlyWhenMentioned && ![self isMentionedMe:wrap]) return;
     if (![cfg matchesKeyword:m.text]) return;
+    WADiagLog(@"触发自动回复: session=%@ model=%@ baseURL=%@", session, cfg.model, cfg.baseURL);
 
     @synchronized (self.inFlight) {
         if ([self.inFlight containsObject:session]) return;
@@ -227,9 +243,11 @@ NSString *WAFindCurrentChatSession(void) {
         [[WAAIClient shared] chatForSession:session onMessage:trigger completion:^(NSString *reply, NSError *error) {
             @synchronized (self.inFlight) { [self.inFlight removeObject:session]; }
             if (error) {
+                WADiagLog(@"AI 请求失败: %@ | %@", session, error.localizedDescription);
                 WA_LOG(@"会话 %@ AI 请求失败: %@", session, error.localizedDescription);
                 return;
             }
+            WADiagLog(@"AI 请求成功: %@ replyLen=%lu", session, (unsigned long)reply.length);
             self.lastReplyAt[session] = [NSDate date];
             NSString *finalText = reply;
             if (cfg.replyMaxLength > 0 && finalText.length > cfg.replyMaxLength) {
@@ -320,31 +338,42 @@ NSString *WAFindCurrentChatSession(void) {
 
 @end
 
-static void WARegisterInPluginCenter(void) {
+static BOOL WARegisterInPluginCenter(void) {
     Class mgrCls = objc_getClass("WCPluginsMgr");
     if (!mgrCls) {
-        WA_LOG(@"未找到插件收纳管理类，跳过注册");
-        return;
+        WADiagLog(@"未找到插件收纳管理类，待重试");
+        return NO;
     }
-    id mgr = [mgrCls performSelector:@selector(sharedInstance)];
+    id mgr = ((id (*)(id, SEL))objc_msgSend)((id)mgrCls, @selector(sharedInstance));
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.1", @"WASettingsViewController");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.1");
-    } else {
-        WA_LOG(@"插件收纳管理类未就绪，跳过注册");
+            (mgr, regSel, @"WeChat AI 助手", @"1.3", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.3");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.3");
+        return YES;
     }
+    WADiagLog(@"插件收纳管理类未就绪，待重试");
+    return NO;
+}
+
+static void WARegisterWithRetry(int attempt) {
+    if (WARegisterInPluginCenter()) return;
+    if (attempt >= 2) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        WARegisterWithRetry(attempt + 1);
+    });
 }
 
 __attribute__((constructor)) static void WAEntry(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        WADiagLog(@"启动 WeChatAI v1.3");
         WA_LOG(@"启动，注入微信进程");
         [[WACore shared] installHooks];
-        // 延迟到插件收纳模块初始化完成后再注册入口
+        // 延迟到插件收纳模块初始化完成后再注册入口，成功后不重复注册
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            WARegisterInPluginCenter();
+            WARegisterWithRetry(0);
         });
     });
 }

@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #include <time.h>
+#include <stdarg.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 
@@ -17,6 +18,45 @@
 @end
 
 #define WA_LOG(fmt, ...) NSLog(@"[WAAI] " fmt, ##__VA_ARGS__)
+
+static inline NSString *WADiagFilePath(void) {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/WeChatAI/diag.txt"];
+}
+
+static inline void WADiagLog(NSString *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    NSString *body = [[NSString alloc] initWithFormat:fmt arguments:args];
+    va_end(args);
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.dateFormat = @"HH:mm:ss";
+    NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [df stringFromDate:[NSDate date]], body];
+    NSString *path = WADiagFilePath();
+    NSString *dir = [path stringByDeletingLastPathComponent];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (fh) {
+        [fh seekToEndOfFile];
+        [fh writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+        [fh closeFile];
+    } else {
+        [line writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+    NSString *cur = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (cur.length > 32768) {
+        NSString *tail = [cur substringFromIndex:cur.length - 24576];
+        [tail writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
+}
+
+static inline NSString *WADiagReadTail(void) {
+    NSString *path = WADiagFilePath();
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (!text.length) return @"暂无诊断记录";
+    NSArray *lines = [text componentsSeparatedByString:@"\n"];
+    if (lines.count > 25) lines = [lines subarrayWithRange:NSMakeRange(lines.count - 25, 25)];
+    return [lines componentsJoinedByString:@"\n"];
+}
 
 static inline NSString *WAStringOrEmpty(id obj) {
     if (!obj || obj == [NSNull null]) return @"";
