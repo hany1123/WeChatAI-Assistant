@@ -6,7 +6,7 @@ REQUIRED = [
     b'GetMsgByCreateTime', b'MMServiceCenter', b'CMessageMgr', b'CMessageWrap',
     b'WCPluginsMgr', b'registerControllerWithTitle:version:controller:',
     b'addDonotdisturbSection', b'addMessageToolBarSection', b'WCTableViewManager', b'getSectionAt:',
-    b'UISheetPresentationController', b'UIBlurEffectStyleSystemThickMaterial',
+    b'UISheetPresentationController', b'UIVisualEffectView', b'WAFluidSheetViewController',
     b'UIAccessibilityIsReduceMotionEnabled', b'UIViewPropertyAnimator', b'UIFontMetrics',
     b'switchCellForSel:target:title:on:', b'm_tableViewInfo', b'WeChatAI/diag.txt', b'whitelistMode',
     b'reloadTableData', b'chat/completions', b'Authorization', b'choices',
