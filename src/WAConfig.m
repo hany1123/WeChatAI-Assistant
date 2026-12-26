@@ -72,7 +72,7 @@ static NSString * const kWADefaultSummaryPrompt =
     self.replyDelaySeconds = 1.5;
     self.cooldownSeconds = 8;
     self.replyMaxLength = 500;
-    self.whitelistMode = NO;
+    self.whitelistMode = YES;   // 默认关闭：只有显式开启的会话才自动回复
     self.allowedSessions = @[];
     self.disabledSessions = @[];
     self.keywords = @[];
@@ -286,7 +286,9 @@ static NSString * const kWADefaultSummaryPrompt =
             self.vaultFavoriteSessions = arr;
         }
     }
-    WA_LOG(@"已加载配置: %@ (模型=%@, 白名单=%lu个会话, 隐藏=%lu个)", path, self.model,
+    // 迁移：旧版本默认对所有会话开启（whitelistMode=NO），改为默认关闭、按会话开关生效
+    self.whitelistMode = YES;
+    WA_LOG(@"已加载配置: %@ (模型=%@, 已开启AI的会话=%lu个, 隐藏=%lu个)", path, self.model,
            (unsigned long)self.allowedSessions.count, (unsigned long)self.vaultHiddenSessions.count);
 }
 
@@ -332,10 +334,8 @@ static NSString * const kWADefaultSummaryPrompt =
 
 - (BOOL)isSessionAllowed:(NSString *)session {
     if (!session.length) return NO;
-    if (self.whitelistMode) {
-        return [self.allowedSessions containsObject:session];
-    }
-    return ![self.disabledSessions containsObject:session];
+    // 默认关闭：仅显式开启过的会话才允许自动回复（聊天详情开关 / 设置页启用都会写入 allowedSessions）
+    return [self.allowedSessions containsObject:session];
 }
 
 - (void)setSessionEnabled:(NSString *)session enabled:(BOOL)enabled {

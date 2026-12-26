@@ -227,15 +227,30 @@ NSString *WAFindCurrentChatSession(void) {
         WADiagLog(@"跳过: 会话未启用 %@", session);
         return;
     }
-    if (isGroup && !cfg.allowGroups) return;
-    if (isGroup && cfg.onlyWhenMentioned && ![self isMentionedMe:wrap]) return;
-    if (![cfg matchesKeyword:m.text]) return;
+    if (isGroup && !cfg.allowGroups) {
+        WADiagLog(@"跳过: 群聊回复已关闭 %@", session);
+        return;
+    }
+    if (isGroup && cfg.onlyWhenMentioned && ![self isMentionedMe:wrap]) {
+        WADiagLog(@"跳过: 群聊仅@我时回复 %@", session);
+        return;
+    }
+    if (![cfg matchesKeyword:m.text]) {
+        WADiagLog(@"跳过: 未命中关键词 %@", session);
+        return;
+    }
     WADiagLog(@"触发自动回复: session=%@ model=%@ baseURL=%@", session, cfg.model, cfg.baseURL);
 
     @synchronized (self.inFlight) {
-        if ([self.inFlight containsObject:session]) return;
+        if ([self.inFlight containsObject:session]) {
+            WADiagLog(@"跳过: 上一条回复仍在处理 %@", session);
+            return;
+        }
         NSDate *last = self.lastReplyAt[session];
-        if (last && -[last timeIntervalSinceNow] < cfg.cooldownSeconds) return;
+        if (last && -[last timeIntervalSinceNow] < cfg.cooldownSeconds) {
+            WADiagLog(@"跳过: 冷却中(%.1fs内不重复回复) %@", cfg.cooldownSeconds, session);
+            return;
+        }
         [self.inFlight addObject:session];
     }
 
@@ -264,11 +279,15 @@ NSString *WAFindCurrentChatSession(void) {
 
 - (void)sendText:(NSString *)text toSession:(NSString *)session {
     if (!text.length || !session.length) return;
+    WADiagLog(@"发送回复: session=%@ len=%lu", session, (unsigned long)text.length);
     @try {
         Class wrapCls = objc_getClass("CMessageWrap");
+        if (!wrapCls) { WADiagLog(@"发送失败: 未找到 CMessageWrap"); WA_LOG(@"CMessageWrap 构造失败"); return; }
         id wrap = [wrapCls performSelector:@selector(initWithMsgType:) withObject:@(1)];
-        if (!wrap) { WA_LOG(@"CMessageWrap 构造失败"); return; }
-        [wrap setM_nsFromUsr:[self selfWxid]];
+        if (!wrap) { WADiagLog(@"发送失败: CMessageWrap 构造返回 nil"); WA_LOG(@"CMessageWrap 构造失败"); return; }
+        NSString *me = [self selfWxid];
+        if (!me.length) WADiagLog(@"发送警告: 自身 wxid 为空，m_nsFromUsr 将为空");
+        [wrap setM_nsFromUsr:me];
         [wrap setM_nsToUsr:session];
         [wrap setM_nsContent:text];
         id center = [objc_getClass("MMServiceCenter") defaultCenter];
@@ -281,8 +300,12 @@ NSString *WAFindCurrentChatSession(void) {
         [wrap setM_uiCreateTime:ts];
         [wrap setM_uiStatus:1];
         id msgMgr = [center performSelector:@selector(getService:) withObject:objc_getClass("CMessageMgr")];
-        if (!msgMgr) { WA_LOG(@"CMessageMgr 服务获取失败"); return; }
+        if (!msgMgr) { WADiagLog(@"发送失败: CMessageMgr 服务获取失败"); WA_LOG(@"CMessageMgr 服务获取失败"); return; }
+        if (![msgMgr respondsToSelector:@selector(AddMsg:MsgWrap:)]) {
+            WADiagLog(@"发送失败: CMessageMgr 无 AddMsg:MsgWrap:"); return;
+        }
         [msgMgr AddMsg:session MsgWrap:wrap];
+        WADiagLog(@"已调用 AddMsg:MsgWrap: 发送 -> %@ status=1 ts=%u", session, ts);
 
         @synchronized (self.recentOutgoing) {
             [self.recentOutgoing addObject:@{@"session": session, @"text": text, @"at": [NSDate date]}];
@@ -299,6 +322,7 @@ NSString *WAFindCurrentChatSession(void) {
         [WAHistory.shared appendMessage:record];
         WA_LOG(@"已发送回复到 %@ (长度 %lu)", session, (unsigned long)text.length);
     } @catch (NSException *e) {
+        WADiagLog(@"发送异常: %@", e.reason);
         WA_LOG(@"发送消息失败: %@", e.reason);
     }
 }
@@ -350,9 +374,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.6.1", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.6.1");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.6.1");
+            (mgr, regSel, @"WeChat AI 助手", @"1.6.2", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.6.2");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.6.2");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -373,7 +397,7 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.6.1（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.6.2（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
         [[WACore shared] installHooks];
         // 延迟到插件收纳模块初始化完成后再注册入口，成功后不重复注册

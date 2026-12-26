@@ -225,7 +225,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
                 case 3: return [NSString stringWithFormat:@"%.1f", c.replyDelaySeconds];
                 case 4: return [NSString stringWithFormat:@"%.0f", c.cooldownSeconds];
                 case 5: return [NSString stringWithFormat:@"%ld", (long)c.replyMaxLength];
-                case 6: return c.whitelistMode ? @"开（仅白名单）" : @"关（全部会话）";
+                case 6: return @"按会话开关（默认关）";
                 case 7: return [NSString stringWithFormat:@"%lu 个会话", (unsigned long)c.allowedSessions.count];
                 case 8: return c.keywords.count ? [c.keywords componentsJoinedByString:@","] : @"全部消息";
                 default: return @"";
@@ -375,7 +375,8 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
             } break;
             case 5: { editNumber(@"回复最大长度", c.replyMaxLength, ^(double v){ c.replyMaxLength = (NSInteger)MAX(0, v); });
             } break;
-            case 6: { toggle(@"仅指定白名单会话", c.whitelistMode, ^(BOOL v){ c.whitelistMode = v; });
+            case 6: {
+                [self alertMessage:@"自动回复已改为逐会话开关：默认全部关闭，请在 聊天详情 页面底部打开「启用 AI 助手」后再生效。"];
             } break;
             case 7: {
                 editText(@"白名单会话（每行一个 wxid_xxx 或 群id@chatroom）", [c.allowedSessions componentsJoinedByString:@"\n"], NO, ^(NSString *s) {
