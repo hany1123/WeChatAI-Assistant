@@ -101,9 +101,14 @@ static IMP gOrigChatViewDidLayout = NULL;
         objc_setAssociatedObject(btn, @selector(onTapAI:), vc, OBJC_ASSOCIATION_ASSIGN);
         [btn addTarget:[WAChatBarTarget shared] action:@selector(onTapAI:) forControlEvents:UIControlEventTouchUpInside];
         [view addSubview:btn];
-        UILayoutGuide *safe = view.safeAreaLayoutGuide;
+        // 贴在状态栏下方的导航栏标题行内（聊天页用自绘导航栏，VC 的 safeAreaLayoutGuide.top 已落到导航栏下方，不能用）
+        CGFloat statusTop = 0;
+        for (UIWindow *w in UIApplication.sharedApplication.windows) {
+            if (w.isKeyWindow) { statusTop = w.safeAreaInsets.top; break; }
+        }
+        if (statusTop < 20) statusTop = 47;
         [NSLayoutConstraint activateConstraints:@[
-            [btn.topAnchor constraintEqualToAnchor:safe.topAnchor constant:7],
+            [btn.topAnchor constraintEqualToAnchor:view.topAnchor constant:statusTop + 6],
             [btn.trailingAnchor constraintEqualToAnchor:view.trailingAnchor constant:-54],
             [btn.heightAnchor constraintEqualToConstant:30],
             [btn.widthAnchor constraintGreaterThanOrEqualToConstant:38],

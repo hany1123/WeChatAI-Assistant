@@ -43,11 +43,7 @@
                maxTokens:(NSInteger)maxTokens
               completion:(void (^)(NSString *text, NSError *error))completion {
     WAConfig *cfg = WAConfig.shared;
-    if (!cfg.apiKey.length && [cfg.baseURL containsString:@"api."]) {
-        if (completion) completion(nil, [NSError errorWithDomain:@"WAAI" code:2 userInfo:
-            @{NSLocalizedDescriptionKey: @"尚未填写 API Key，请在「插件 - WeChat AI 助手 - API Key」中填写"}]);
-        return;
-    }
+    // API Key 允许为空：自建/中转接口可能不需要鉴权，由服务端返回结果或错误
     NSMutableDictionary *body = [NSMutableDictionary dictionary];
     body[@"model"] = cfg.model.length ? cfg.model : @"deepseek-chat";
     body[@"messages"] = messages;

@@ -221,9 +221,26 @@ NSString *WAFindCurrentChatSession(void) {
         return;
     }
 
-    if (!cfg.autoReplyEnabled || (!cfg.apiKey.length && [cfg.baseURL containsString:@"api."])) {
-        WADiagLog(@"跳过: 自动回复关闭或 API Key 未填");
+    if (!cfg.autoReplyEnabled) {
+        WADiagLog(@"跳过: 自动回复总开关已关闭 %@", session);
         return;
+    }
+    // 仅对官方托管接口强制要求 API Key；自建/中转接口允许空 Key（由服务端决定是否鉴权）
+    static NSArray<NSString *> *kWAKeyRequiredHosts = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        kWAKeyRequiredHosts = @[@"api.deepseek.com", @"api.openai.com", @"api.anthropic.com"];
+    });
+    BOOL keyRequired = NO;
+    for (NSString *h in kWAKeyRequiredHosts) {
+        if ([cfg.baseURL containsString:h]) { keyRequired = YES; break; }
+    }
+    if (keyRequired && !cfg.apiKey.length) {
+        WADiagLog(@"跳过: API Key 未填（%@）", cfg.baseURL);
+        return;
+    }
+    if (!cfg.apiKey.length) {
+        WADiagLog(@"提示: API Key 为空，继续请求 %@", cfg.baseURL);
     }
     if (![cfg isSessionAllowed:session]) {
         WADiagLog(@"跳过: 会话未启用 %@", session);
@@ -376,9 +393,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.7.0", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.7.0");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.7.0");
+            (mgr, regSel, @"WeChat AI 助手", @"1.7.1", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.7.1");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.7.1");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -399,7 +416,7 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.7.0（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.7.1（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
         [[WACore shared] installHooks];
         // 延迟到插件收纳模块初始化完成后再注册入口，成功后不重复注册

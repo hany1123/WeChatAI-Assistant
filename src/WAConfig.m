@@ -340,6 +340,11 @@ static NSString * const kWADefaultSummaryPrompt =
 
 - (void)setSessionEnabled:(NSString *)session enabled:(BOOL)enabled {
     if (!session.length) return;
+    if (enabled) {
+        // 在聊天页显式开启某个会话时，顺手打开总开关/自动回复开关，避免"会话开了但总开关关着"导致静默不回复
+        if (!self.enabled) self.enabled = YES;
+        if (!self.autoReplyEnabled) self.autoReplyEnabled = YES;
+    }
     NSMutableArray *allow = [NSMutableArray arrayWithArray:self.allowedSessions];
     [allow removeObject:session];
     if (enabled) [allow addObject:session];
