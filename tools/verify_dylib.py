@@ -2,8 +2,8 @@ import struct, sys, re, hashlib
 
 BAD_WORDS = [b'jailbreak', b'JailBreak', b'Cydia', b'Substrate', b'MobileSubstrate']
 REQUIRED = [
-    b'AsyncOnAddMsg:MsgWrap:', b'AddMsg:MsgWrap:', b'GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:',
-    b'GetMsgByCreateTime', b'MMServiceCenter', b'CMessageMgr', b'CMessageWrap',
+    b'AsyncOnAddMsg:MsgWrap:', b'AddMsg:MsgWrap:',
+    b'MMServiceCenter', b'CMessageMgr', b'CMessageWrap',
     b'WCPluginsMgr', b'registerControllerWithTitle:version:controller:',
     b'WCTableViewSectionManager', b'sectionInfoDefaut', b'WCTableViewCellManager',
     b'reloadProfileTableData', b'WeixinContactInfoAssist', b'm_chatRoomContact',
@@ -18,6 +18,7 @@ REQUIRED = [
     b'completeWithSystemPrompt:', b'handleFileHelperTestText', b'sendReplyBubbles',
     b'humanizationBlockForSession', b'updateMemoryForSession', b'learnStyleForSession',
     b'styleMimicEnabled', b'proactiveEnabled', b'multiBubbleEnabled',
+    b'补拉本机历史已禁用',
     '内置回复人设'.encode('utf-16-le'), '全能嘴替'.encode('utf-16-le'), '主动发起话题'.encode('utf-16-le'),
     '文件传输助手测试'.encode('utf-16-le'), '记忆已更新'.encode('utf-16-le'), '风格学习完成'.encode('utf-16-le'),
     '人设选择'.encode('utf-16-le'), '记忆与拟人'.encode('utf-16-le'), '主动聊天'.encode('utf-16-le'),

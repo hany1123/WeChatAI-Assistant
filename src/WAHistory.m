@@ -202,63 +202,11 @@
         if (completion) completion(0);
         return;
     }
-    // WeChat 消息数据库访问放在主线程，避免后台线程访问宿主 DB/消息缓存引发崩溃
-    if (![NSThread isMainThread]) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self loadFromWeChatForSession:session limit:limit completion:completion];
-        });
-        return;
-    }
-    NSInteger added = 0;
-    @try {
-        id center = [objc_getClass("MMServiceCenter") defaultCenter];
-        id msgMgr = [center performSelector:@selector(getService:) withObject:objc_getClass("CMessageMgr")];
-        SEL sel = NSSelectorFromString(@"GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:");
-        if (msgMgr && [msgMgr respondsToSelector:sel]) {
-            NSMethodSignature *sig = [msgMgr methodSignatureForSelector:sel];
-            const char *retType = sig ? sig.methodReturnType : NULL;
-            // 8.0.75/8.0.81 实测该 selector 的签名必须逐项校验：返回类型不是对象或参数数目不对时绝不调用，
-            // 否则 NSInvocation getReturnValue 会越界写入栈内存（表现为 SIGSEGV addr 为垃圾值）。
-            if (sig && sig.numberOfArguments == 7 && retType && retType[0] == '@' && sig.methodReturnLength <= (NSUInteger)sizeof(id)) {
-                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
-                inv.selector = sel;
-                NSString *s = session;
-                unsigned long long fromID = 0;
-                unsigned long long fromTime = 0;
-                unsigned long long lim = (unsigned long long)limit;
-                unsigned int leftCount = 0;
-                [inv setArgument:&s atIndex:2];
-                [inv setArgument:&fromID atIndex:3];
-                [inv setArgument:&fromTime atIndex:4];
-                [inv setArgument:&lim atIndex:5];
-                [inv setArgument:&leftCount atIndex:6];
-                [inv invokeWithTarget:msgMgr];
-                id result = nil;
-                [inv getReturnValue:&result];
-                NSArray *wraps = [result isKindOfClass:[NSArray class]] ? (NSArray *)result : nil;
-                WADiagLog(@"补拉历史: %@ 返回 %ld 条 (sig=%s)", session, (long)wraps.count, sig.methodReturnType ?: "?");
-                for (id wrap in wraps) {
-                    WAMessage *m = [self messageFromWrap:wrap session:session];
-                    if (!m) continue;
-                    NSString *key = [self keyForMessage:m];
-                    BOOL exists = NO;
-                    @synchronized (self) { exists = [self.seenKeys containsObject:key]; }
-                    if (!exists) {
-                        [self appendMessage:m];
-                        added++;
-                    }
-                }
-            } else {
-                WADiagLog(@"补拉历史跳过: %@ 签名不匹配 (args=%lu ret=%s len=%lu)", session,
-                          (unsigned long)(sig ? sig.numberOfArguments : 0), retType ?: "nil",
-                          (unsigned long)(sig ? sig.methodReturnLength : 0));
-            }
-        }
-    } @catch (NSException *e) {
-        WADiagLog(@"补拉历史异常(已降级到插件缓存): %@", e.reason);
-    }
-    WA_LOG(@"会话 %@ 补拉历史 %ld 条", session, (long)added);
-    if (completion) completion(added);
+    // 8.0.75 真机验证：从插件里调用宿主 CMessageMgr -GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:
+    // 会在宿主内部 SIGBUS/SIGSEGV（地址如 0x1e00000000），与线程无关（主线程调用同样崩）。
+    // 为保证“收到消息绝不闪退”，这里直接停用该接口，历史只使用插件自身持久化的记录。
+    WADiagLog(@"补拉本机历史已禁用: %@（宿主接口在 8.0.75 上调用会崩溃）", session);
+    if (completion) completion(0);
 }
 
 - (WAMessage *)messageFromWrap:(id)wrap session:(NSString *)session {

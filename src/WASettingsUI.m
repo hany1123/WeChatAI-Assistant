@@ -285,7 +285,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
         ],
         @[
             [self row:@"addCurrent" type:@"val" title:@"添加当前聊天到白名单"],
-            [self row:@"importHistory" type:@"val" title:@"导入当前聊天历史"],
+            [self row:@"importHistory" type:@"val" title:@"查看当前会话已记录条数"],
             [self row:@"summarizeCurrent" type:@"val" title:@"立即总结当前聊天"],
             [self row:@"clearCurrent" type:@"val" title:@"清空当前聊天历史"],
             [self row:@"exportConfig" type:@"val" title:@"导出配置 JSON"],
@@ -609,9 +609,9 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     }
     if ([k isEqualToString:@"importHistory"]) {
         if (!cur.length) { [self alertTitle:@"提示" message:@"当前不在聊天页面"]; return; }
-        [WAHistory.shared loadFromWeChatForSession:cur limit:c.loadHistoryCount completion:^(NSInteger n) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf alertTitle:@"导入完成" message:[NSString stringWithFormat:@"已补拉 %ld 条历史消息", (long)n]]; });
-        }];
+        NSArray<WAMessage *> *all = [WAHistory.shared recentMessagesForSession:cur limit:10000];
+        NSArray<WAMessage *> *recent = [WAHistory.shared recentMessagesForSession:cur limit:c.historyMaxMessages];
+        [self alertTitle:@"已记录的消息" message:[NSString stringWithFormat:@"当前会话插件已记录 %lu 条消息（每次回复会带最近 %lu 条作为上下文）。\n\n从插件运行起开始累计并持久保存，重启微信不丢失；更早的微信历史记录因宿主接口在 8.0.75 上会崩溃，暂不读取。", (unsigned long)all.count, (unsigned long)recent.count]];
         return;
     }
     if ([k isEqualToString:@"summarizeCurrent"]) {

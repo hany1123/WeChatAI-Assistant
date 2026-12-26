@@ -6,8 +6,7 @@ files = sorted(f for f in os.listdir(SRC) if f.endswith(('.m', '.h')))
 assert files, 'no source files'
 
 bad = ['jailbreak', 'JailBreak', 'Cydia', 'Substrate', '%hook', 'MSHook', 'HBLog']
-needles = ['AsyncOnAddMsg:MsgWrap:', 'AddMsg:MsgWrap:', 'GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:',
-           'ChatRoomInfoViewController', 'WeixinContactInfoAssist', 'WCPluginsMgr',
+needles = ['AsyncOnAddMsg:MsgWrap:', 'AddMsg:MsgWrap:',            'ChatRoomInfoViewController', 'WeixinContactInfoAssist', 'WCPluginsMgr',
            'registerControllerWithTitle:version:controller:',
            'switchCellForSel:target:title:on:', 'reloadProfileTableData', 'm_tableViewInfo',
            'WCTableViewSectionManager', 'sectionInfoDefaut', 'WCTableViewCellManager',
@@ -22,7 +21,7 @@ needles = ['AsyncOnAddMsg:MsgWrap:', 'AddMsg:MsgWrap:', 'GetMsgByCreateTime:From
            '密友与隐藏会话', '启用会话隐藏', '隐藏当前聊天', '恢复全部隐藏会话',
            '人设选择', '记忆与拟人', '主动聊天', '长回复分行发送', '学习我的说话风格',
            '内置回复人设', '文件传输助手测试', 'WAMemory', 'FormTextMsg:withText:',
-           '主动发起话题', 'triggerProactiveForSession:', 'completeWithSystemPrompt:',
+           '主动发起话题', 'triggerProactiveForSession:', 'completeWithSystemPrompt:', '补拉本机历史已禁用', '模型返回内容为空',
            '多条气泡', '风格学习完成']
 
 all_text = ''

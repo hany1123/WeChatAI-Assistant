@@ -140,8 +140,25 @@
         NSString *content = [msg isKindOfClass:[NSDictionary class]] ? WAStringOrEmpty(msg[@"content"]) : WAStringOrEmpty(first[@"text"]);
         content = [content stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (!content.length) {
+            // 推理型/中转模型可能把 token 全花在 reasoning 上导致 content 为空（finish_reason=length）：
+            // 第一次空回复时自动加大 max_tokens 重试一次，而不是直接失败让用户“发一条没回”。
+            NSString *finish = WAStringOrEmpty(first[@"finish_reason"]);
+            NSString *reasoning = [msg isKindOfClass:[NSDictionary class]] ? WAStringOrEmpty(msg[@"reasoning_content"]) : @"";
+            NSInteger used = MAX(64, maxTokens);
+            if (attempt < 2) {
+                NSInteger bigger = MAX(used * 2, 768);
+                if (bigger > 4096) bigger = 4096;
+                WADiagLog(@"模型返回内容为空(第%ld次 finish=%@ 思考=%lu 字)，max_tokens %ld→%ld 重试",
+                          (long)attempt, finish.length ? finish : @"-", (unsigned long)reasoning.length, (long)used, (long)bigger);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                    [self postMessages:messages systemPrompt:systemPrompt maxTokens:bigger attempt:attempt + 1 completion:completion];
+                });
+                return;
+            }
+            WADiagLog(@"模型返回内容为空: finish=%@ 思考=%lu 字（请提高最大 Token 或更换模型）",
+                      finish.length ? finish : @"-", (unsigned long)reasoning.length);
             if (completion) completion(nil, [NSError errorWithDomain:@"WAAI" code:4 userInfo:
-                @{NSLocalizedDescriptionKey: @"模型返回内容为空"}]);
+                @{NSLocalizedDescriptionKey: @"模型返回内容为空（可提高最大 Token 或更换模型）"}]);
             return;
         }
         WADiagLog(@"API 请求完成(%.1fs) 长度=%lu", elapsed, (unsigned long)content.length);
@@ -216,15 +233,8 @@
     NSInteger limit = MAX(4, cfg.historyMaxMessages);
     NSArray<WAMessage *> *hist = [WAHistory.shared recentMessagesForSession:session limit:limit];
     WADiagLog(@"chatForSession: %@ 缓存历史=%lu 条", session, (unsigned long)hist.count);
-    // 新会话/缓存很少时先从微信本机补拉历史，让 AI 有上下文，像真人一样接话
-    if (cfg.loadHistoryFromWeChat && hist.count < 3) {
-        WADiagLog(@"chatForSession: %@ 补拉微信本机历史…", session);
-        [WAHistory.shared loadFromWeChatForSession:session limit:cfg.loadHistoryCount completion:^(NSInteger added) {
-            WADiagLog(@"chatForSession: %@ 补拉完成 added=%ld", session, (long)added);
-            [self buildChatRequestForSession:session trigger:trigger completion:completion];
-        }];
-        return;
-    }
+    // 注：不再调用宿主 CMessageMgr -GetMsgByCreateTime:... 补拉历史（8.0.75 上该接口从插件调用必崩，见 v1.8.1 崩溃栈），
+    // 上下文只使用插件自身持久化的历史，随聊天逐步累积。
     [self buildChatRequestForSession:session trigger:trigger completion:completion];
 }
 
@@ -295,14 +305,7 @@
               completion:(void (^)(NSString *summary, NSError *error))completion {
     WAConfig *cfg = WAConfig.shared;
     NSInteger need = count > 0 ? count : cfg.summaryMessageCount;
-    NSArray<WAMessage *> *hist = [WAHistory.shared recentMessagesForSession:session limit:need];
-    if (hist.count < MIN(5, need) && cfg.loadHistoryFromWeChat) {
-        [WAHistory.shared loadFromWeChatForSession:session limit:need completion:^(NSInteger added) {
-            [self buildSummaryRequest:session count:need completion:completion];
-        }];
-    } else {
-        [self buildSummaryRequest:session count:need completion:completion];
-    }
+    [self buildSummaryRequest:session count:need completion:completion];
 }
 
 - (void)buildSummaryRequest:(NSString *)session count:(NSInteger)need completion:(void (^)(NSString *, NSError *))completion {
