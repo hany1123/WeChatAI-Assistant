@@ -3,6 +3,7 @@
 #import "WAHistory.h"
 #import "WACore.h"
 #import "WAAIClient.h"
+#import "WASheetUI.h"
 
 static const NSInteger kWAFloatingTag = 22016;
 static char kWASettingsInjectedKey;
@@ -117,12 +118,41 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
                                                                                              action:@selector(waCloseSettings)];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settings];
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
-    [presenting presentViewController:nav animated:YES completion:nil];
+    if (@available(iOS 15.0, *)) {
+        UISheetPresentationController *sheet = nav.sheetPresentationController;
+        if (sheet) {
+            // Apple WWDC 底部 sheet：阻尼比 0.8 / 响应 0.3s，手势 1:1 跟随、可中断、动量投射
+            sheet.detents = @[[UISheetPresentationControllerDetent mediumDetent],
+                              [UISheetPresentationControllerDetent largeDetent]];
+            sheet.prefersGrabberVisible = YES;
+            sheet.preferredCornerRadius = 22;
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = YES;
+        }
+    }
+    [presenting presentViewController:nav animated:!UIAccessibilityIsReduceMotionEnabled() completion:nil];
 }
 
 @end
 
 #pragma mark - 设置面板
+
+@interface WAFluidCell : UITableViewCell
+@end
+@implementation WAFluidCell
+- (void)setHighlighted:(BOOL)highlighted animated:(BOOL)animated {
+    [super setHighlighted:highlighted animated:animated];
+    if (UIAccessibilityIsReduceMotionEnabled()) {
+        self.contentView.transform = CGAffineTransformIdentity;
+        return;
+    }
+    UIViewPropertyAnimator *anim = [[UIViewPropertyAnimator alloc] initWithDuration:0.3
+                                                                       dampingRatio:0.8
+                                                                         animations:^{
+        self.contentView.transform = highlighted ? CGAffineTransformMakeScale(0.985, 0.985) : CGAffineTransformIdentity;
+    }];
+    [anim startAnimation];
+}
+@end
 
 @interface WASettingsViewController : UITableViewController
 @property (nonatomic, strong) NSArray<NSArray<NSString *> *> *rows;
@@ -130,6 +160,10 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 @end
 
 @implementation WASettingsViewController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -142,6 +176,19 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
         @[@"上下文历史条数", @"从微信补拉历史", @"启用聊天总结", @"总结触发词", @"总结条数", @"总结不发到群内", @"总结提示词"],
         @[@"添加当前聊天到白名单", @"导入当前聊天历史", @"立即总结当前聊天", @"清空当前聊天历史", @"导出配置 JSON", @"重新加载配置文件", @"查看诊断日志"]
     ];
+    // 毛玻璃材质 + 降低透明度无障碍适配
+    if (UIAccessibilityIsReduceTransparencyEnabled()) {
+        self.tableView.backgroundView = nil;
+        self.view.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    } else {
+        UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:
+            [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemGroupedBackground]];
+        self.tableView.backgroundView = glass;
+    }
+    if (@available(iOS 15.0, *)) {
+        self.navigationController.navigationBar.prefersLargeTitles = YES;
+        self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
+    }
     [self refresh];
 }
 
@@ -208,12 +255,18 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return self.rows[section].count; }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"WACell"];
+    WAFluidCell *cell = [tableView dequeueReusableCellWithIdentifier:@"WACell"];
     if (!cell) {
-        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"WACell"];
+        cell = [[WAFluidCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"WACell"];
     }
     cell.textLabel.text = self.rows[indexPath.section][indexPath.row];
+    cell.textLabel.font = [[UIFontMetrics defaultMetrics] scaledFontForFont:[UIFont systemFontOfSize:17 weight:UIFontWeightRegular]];
+    cell.textLabel.adjustsFontForContentSizeCategory = YES;
+    cell.textLabel.textColor = [UIColor labelColor];
     cell.detailTextLabel.text = [self valueForIndexPath:indexPath];
+    cell.detailTextLabel.font = [[UIFontMetrics defaultMetrics] scaledFontForFont:[UIFont systemFontOfSize:15 weight:UIFontWeightRegular]];
+    cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
+    cell.detailTextLabel.textColor = UIAccessibilityIsIncreaseContrastEnabled() ? [UIColor labelColor] : [UIColor secondaryLabelColor];
     cell.detailTextLabel.numberOfLines = 2;
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
@@ -230,26 +283,20 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 
     void (^editText)(NSString *, NSString *, BOOL, void (^)(NSString *)) =
         ^(NSString *title, NSString *value, BOOL secure, void (^cb)(NSString *)) {
-        UIAlertController *al = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleAlert];
-        [al addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-            tf.text = value ?: @"";
-            tf.secureTextEntry = secure;
-            tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
-            tf.autocorrectionType = UITextAutocorrectionTypeNo;
-        }];
-        [al addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-        [al addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            cb(al.textFields.firstObject.text ?: @"");
+        WASheetAction *save = [[WASheetAction alloc] initWithTitle:@"保存" primary:YES handler:^(NSString *s) {
+            cb(s ?: @"");
             done();
-        }]];
-        [weakSelf presentViewController:al animated:YES completion:nil];
+        }];
+        WASheetAction *cancel = [[WASheetAction alloc] initWithTitle:@"取消" primary:NO handler:nil];
+        [WASheetUI presentFrom:weakSelf title:title message:nil textValue:value ?: @""
+                        secure:secure placeholder:nil actions:@[save, cancel]];
     };
 
     void (^toggle)(NSString *, BOOL, void (^)(BOOL)) = ^(NSString *title, BOOL cur, void (^cb)(BOOL)) {
-        UIAlertController *al = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleAlert];
-        [al addAction:[UIAlertAction actionWithTitle:@"开启" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) { cb(YES); done(); }]];
-        [al addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { cb(NO); done(); }]];
-        [weakSelf presentViewController:al animated:YES completion:nil];
+        WASheetAction *on = [[WASheetAction alloc] initWithTitle:@"开启" primary:YES handler:^(NSString *s) { cb(YES); done(); }];
+        WASheetAction *off = [[WASheetAction alloc] initWithTitle:@"关闭" primary:NO handler:^(NSString *s) { cb(NO); done(); }];
+        [WASheetUI presentFrom:weakSelf title:title message:cur ? @"当前已开启" : @"当前已关闭"
+                     textValue:nil secure:NO placeholder:nil actions:@[on, off]];
     };
 
     void (^editNumber)(NSString *, double, void (^)(double)) = ^(NSString *title, double cur, void (^cb)(double)) {
@@ -275,20 +322,20 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
             case 6: { editNumber(@"请求超时(秒)", c.timeout, ^(double v){ c.timeout = MAX(10, v); });
             } break;
             case 7: {
-                UIAlertController *al = [UIAlertController alertControllerWithTitle:@"API 连通测试"
-                    message:@"正在向当前接口发送测试请求…" preferredStyle:UIAlertControllerStyleAlert];
-                UIActivityIndicatorView *spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
-                spin.frame = CGRectMake(0, 0, 24, 24);
-                [spin startAnimating];
-                [al.view addSubview:spin];
-                [al addAction:[UIAlertAction actionWithTitle:@"关闭" style:UIAlertActionStyleCancel handler:nil]];
-                [self presentViewController:al animated:YES completion:nil];
+                WASheetAction *close = [[WASheetAction alloc] initWithTitle:@"好" primary:YES handler:nil];
+                WAFluidSheetViewController *sheet = [[WAFluidSheetViewController alloc] initWithTitle:@"API 连通测试"
+                    message:@"正在向当前接口发送测试请求…" textValue:nil secure:NO placeholder:nil actions:@[close]];
+                [self presentViewController:sheet animated:!UIAccessibilityIsReduceMotionEnabled() completion:nil];
+                if (@available(iOS 15.0, *)) {
+                    sheet.sheetPresentationController.detents = @[[UISheetPresentationControllerDetent mediumDetent],
+                                                                  [UISheetPresentationControllerDetent largeDetent]];
+                    sheet.sheetPresentationController.prefersGrabberVisible = YES;
+                    sheet.sheetPresentationController.preferredCornerRadius = 22;
+                }
                 [[WAAIClient shared] testConnectionWithCompletion:^(BOOL ok, NSString *message) {
                     dispatch_async(dispatch_get_main_queue(), ^{
-                        [spin stopAnimating];
-                        [spin removeFromSuperview];
-                        al.title = ok ? @"连通成功" : @"连通失败";
-                        al.message = message;
+                        sheet.title = ok ? @"连通成功" : @"连通失败";
+                        sheet.messageLabel.text = message;
                     });
                 }];
                 break;
@@ -471,9 +518,9 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 }
 
 - (void)alertMessage:(NSString *)msg {
-    UIAlertController *al = [UIAlertController alertControllerWithTitle:@"AI 助手" message:msg preferredStyle:UIAlertControllerStyleAlert];
-    [al addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:al animated:YES completion:nil];
+    WASheetAction *ok = [[WASheetAction alloc] initWithTitle:@"好" primary:YES handler:nil];
+    [WASheetUI presentFrom:self title:@"AI 助手" message:msg textValue:nil
+                    secure:NO placeholder:nil actions:@[ok]];
 }
 
 @end
