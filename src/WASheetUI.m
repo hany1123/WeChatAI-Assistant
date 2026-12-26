@@ -266,11 +266,13 @@ static BOOL WAReduceMotion(void) {
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    UISheetPresentationController *sheet = self.sheetPresentationController;
-    if (sheet) {
-        sheet.prefersGrabberVisible = YES;
-        sheet.preferredCornerRadius = 24;
-        sheet.prefersScrollingExpandsWhenScrolledToEdge = YES;
+    if (@available(iOS 15.0, *)) {
+        UISheetPresentationController *sheet = self.sheetPresentationController;
+        if (sheet) {
+            sheet.prefersGrabberVisible = YES;
+            sheet.preferredCornerRadius = 24;
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = YES;
+        }
     }
 }
 
