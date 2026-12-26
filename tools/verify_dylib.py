@@ -18,7 +18,7 @@ REQUIRED = [
     b'completeWithSystemPrompt:', b'handleFileHelperTestText', b'sendReplyBubbles',
     b'humanizationBlockForSession', b'updateMemoryForSession', b'learnStyleForSession',
     b'styleMimicEnabled', b'proactiveEnabled', b'multiBubbleEnabled',
-    b'补拉本机历史已禁用',
+    '补拉本机历史已禁用'.encode('utf-16-le'),
     '内置回复人设'.encode('utf-16-le'), '全能嘴替'.encode('utf-16-le'), '主动发起话题'.encode('utf-16-le'),
     '文件传输助手测试'.encode('utf-16-le'), '记忆已更新'.encode('utf-16-le'), '风格学习完成'.encode('utf-16-le'),
     '人设选择'.encode('utf-16-le'), '记忆与拟人'.encode('utf-16-le'), '主动聊天'.encode('utf-16-le'),
