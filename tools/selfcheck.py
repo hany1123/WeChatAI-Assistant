@@ -16,7 +16,7 @@ needles = ['AsyncOnAddMsg:MsgWrap:', 'AddMsg:MsgWrap:', 'GetMsgByCreateTime:From
            'UIAccessibilityIsReduceMotionEnabled', 'UIViewPropertyAnimator', 'UIFontMetrics',
            'chat/completions', 'constructor', 'WADiagLog', 'whitelistMode',
            'AI 助手', 'API Key', '人设', '聊天总结', '测试 API 连通性', '启用 AI 助手',
-           '仅指定白名单会话', '查看诊断日志',
+           '自动回复生效范围', '查看诊断日志', 'BaseMsgContentViewController', 'WAChatBarButton', '聊天页 AI 按钮切换', '自动回复默认关闭',
            'WAFriendVault', 'rebuildMainSessions',
            'updateMainSessionList', 'TopSessionByName:', '聊天详情注入结果',
            '密友与隐藏会话', '启用会话隐藏', '隐藏当前聊天', '恢复全部隐藏会话']

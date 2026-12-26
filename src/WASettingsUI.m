@@ -172,7 +172,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     self.titles = @[@"总开关与 API", @"自动回复", @"人设", @"历史与聊天总结", @"工具与会话", @"密友与隐藏会话"];
     self.rows = @[
         @[@"启用插件", @"API 地址 (Base URL)", @"API Key", @"模型名称", @"温度", @"最大 Token", @"请求超时(秒)", @"测试 API 连通性"],
-        @[@"启用自动回复", @"允许群聊回复", @"群聊仅 @我 时回复", @"回复延迟(秒)", @"冷却时间(秒)", @"回复最大长度", @"仅指定白名单会话", @"白名单会话", @"触发关键词"],
+        @[@"启用自动回复", @"允许群聊回复", @"群聊仅 @我 时回复", @"回复延迟(秒)", @"冷却时间(秒)", @"回复最大长度", @"自动回复生效范围", @"已开启 AI 的会话", @"触发关键词"],
         @[@"当前人设", @"编辑全局人设", @"新增自定义人设", @"管理自定义人设"],
         @[@"上下文历史条数", @"从微信补拉历史", @"启用聊天总结", @"总结触发词", @"总结条数", @"总结不发到群内", @"总结提示词"],
         @[@"添加当前聊天到白名单", @"导入当前聊天历史", @"立即总结当前聊天", @"清空当前聊天历史", @"导出配置 JSON", @"重新加载配置文件", @"查看诊断日志"],
@@ -200,6 +200,65 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 
 - (void)waCloseSettings {
     [self.navigationController dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    NSArray<NSString *> *footers = @[
+        @"配置模型接口与总开关。修改后点「测试 API 连通性」验证。",
+        @"自动回复默认关闭：在聊天页右上角点 AI 按钮（或聊天详情底部开关）逐个会话开启后才生效。",
+        @"人设决定 AI 的说话风格与角色，可针对单个会话指定。",
+        @"控制 AI 理解上下文所需的历史消息与群聊总结。",
+        @"会话级工具与诊断信息。",
+        @"密友与隐藏会话为实验性功能。"
+    ];
+    return (section < (NSInteger)footers.count) ? footers[(NSUInteger)section] : nil;
+}
+
+- (BOOL)isSwitchRowForIndexPath:(NSIndexPath *)indexPath {
+    NSInteger s = indexPath.section, r = indexPath.row;
+    if (s == 0) return r == 0;
+    if (s == 1) return r == 0 || r == 1 || r == 2;
+    if (s == 3) return r == 1 || r == 2 || r == 5;
+    if (s == 5) return r == 0 || r == 5;
+    return NO;
+}
+
+- (BOOL)switchValueForIndexPath:(NSIndexPath *)indexPath {
+    WAConfig *c = WAConfig.shared;
+    NSInteger s = indexPath.section, r = indexPath.row;
+    if (s == 0) return c.enabled;
+    if (s == 1) { if (r == 0) return c.autoReplyEnabled; if (r == 1) return c.allowGroups; if (r == 2) return c.onlyWhenMentioned; }
+    if (s == 3) { if (r == 1) return c.loadHistoryFromWeChat; if (r == 2) return c.summaryEnabled; if (r == 5) return !c.summarySendToChat; }
+    if (s == 5) { if (r == 0) return c.vaultHideEnabled; if (r == 5) return c.vaultTopEnabled; }
+    return NO;
+}
+
+- (void)waSwitchChanged:(UISwitch *)sw {
+    NSInteger tag = sw.tag;
+    NSInteger s = tag / 100, r = tag % 100;
+    WAConfig *c = WAConfig.shared;
+    BOOL v = sw.isOn;
+    if (s == 0 && r == 0) {
+        c.enabled = v;
+    } else if (s == 1) {
+        if (r == 0) c.autoReplyEnabled = v;
+        else if (r == 1) c.allowGroups = v;
+        else if (r == 2) c.onlyWhenMentioned = v;
+    } else if (s == 3) {
+        if (r == 1) c.loadHistoryFromWeChat = v;
+        else if (r == 2) c.summaryEnabled = v;
+        else if (r == 5) c.summarySendToChat = !v;
+    } else if (s == 5) {
+        if (r == 0) {
+            c.vaultHideEnabled = v;
+            if (v) dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault refreshMainSessionList]; });
+        } else if (r == 5) {
+            c.vaultTopEnabled = v;
+            if (v) dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault applyFavoriteTop]; });
+        }
+    }
+    [c save];
+    WADiagLog(@"设置页开关变更: 节=%ld 行=%ld 值=%d", (long)s, (long)r, v);
 }
 
 - (NSString *)valueForIndexPath:(NSIndexPath *)indexPath {
@@ -281,6 +340,19 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     cell.textLabel.font = [[UIFontMetrics defaultMetrics] scaledFontForFont:[UIFont systemFontOfSize:17 weight:UIFontWeightRegular]];
     cell.textLabel.adjustsFontForContentSizeCategory = YES;
     cell.textLabel.textColor = [UIColor labelColor];
+    if ([self isSwitchRowForIndexPath:indexPath]) {
+        UISwitch *sw = [[UISwitch alloc] init];
+        sw.on = [self switchValueForIndexPath:indexPath];
+        sw.tag = indexPath.section * 100 + indexPath.row;
+        [sw addTarget:self action:@selector(waSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = sw;
+        cell.accessoryType = UITableViewCellAccessoryNone;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        cell.detailTextLabel.text = nil;
+        return cell;
+    }
+    cell.accessoryView = nil;
+    cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     cell.detailTextLabel.text = [self valueForIndexPath:indexPath];
     cell.detailTextLabel.font = [[UIFontMetrics defaultMetrics] scaledFontForFont:[UIFont systemFontOfSize:15 weight:UIFontWeightRegular]];
     cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
@@ -292,6 +364,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if ([self isSwitchRowForIndexPath:indexPath]) return;
     WAConfig *c = WAConfig.shared;
     __weak typeof(self) weakSelf = self;
     void (^done)(void) = ^{

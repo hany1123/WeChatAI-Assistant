@@ -3,6 +3,7 @@
 #import "WAAIClient.h"
 #import "WASettingsUI.h"
 #import "WAChatInfoToggle.h"
+#import "WAChatBarButton.h"
 #import "WAFriendVault.h"
 
 static IMP gOrigAsyncOnAddMsg = NULL;
@@ -138,6 +139,7 @@ NSString *WAFindCurrentChatSession(void) {
     WAInstallHook(msgMgr, @selector(OnAddMsg:MsgWrap:), (IMP)WAOnAddMsg, &gOrigOnAddMsg);
     WAInstallHook(msgMgr, @selector(AsyncOnAddMsgForSession:MsgWrap:NewMsgArriveNotify:), (IMP)WAAsyncOnAddMsgForSession, &gOrigAsyncOnAddMsgForSession);
     [WAChatInfoToggle install];
+    [WAChatBarButton install];
     [WAFriendVault install];
     if (WAConfig.shared.floatingButton) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -374,9 +376,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.6.2", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.6.2");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.6.2");
+            (mgr, regSel, @"WeChat AI 助手", @"1.7.0", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.7.0");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.7.0");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -397,7 +399,7 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.6.2（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.7.0（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
         [[WACore shared] installHooks];
         // 延迟到插件收纳模块初始化完成后再注册入口，成功后不重复注册
