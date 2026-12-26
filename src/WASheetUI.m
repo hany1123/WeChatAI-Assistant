@@ -43,7 +43,7 @@ static void WASpringScale(UIView *view, CGFloat scale) {
 @interface WAFluidSheetViewController () <UITextFieldDelegate>
 @property (nonatomic, strong) UIVisualEffectView *glassView;
 @property (nonatomic, strong) UITextField *inputField;
-@property (nonatomic, strong) UILabel *messageLabel;
+@property (nonatomic, strong, readwrite) UILabel *messageLabel;
 @property (nonatomic, strong) UIStackView *buttonStack;
 @property (nonatomic, copy) NSArray<WASheetAction *> *sheetActions;
 @property (nonatomic, strong) WASheetAction *submittedAction;

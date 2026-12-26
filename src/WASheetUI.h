@@ -14,6 +14,7 @@
                        secure:(BOOL)secure
                  placeholder:(NSString *)placeholder
                       actions:(NSArray<WASheetAction *> *)actions;
+@property (nonatomic, strong, readonly) UILabel *messageLabel;
 @property (nonatomic, copy) void (^onDismiss)(void);
 @end
 
