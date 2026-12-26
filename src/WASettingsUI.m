@@ -4,6 +4,7 @@
 #import "WACore.h"
 #import "WAAIClient.h"
 #import "WASheetUI.h"
+#import "WAFriendVault.h"
 
 static const NSInteger kWAFloatingTag = 22016;
 static char kWASettingsInjectedKey;
@@ -168,13 +169,14 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"AI 助手";
-    self.titles = @[@"总开关与 API", @"自动回复", @"人设", @"历史与聊天总结", @"工具与会话"];
+    self.titles = @[@"总开关与 API", @"自动回复", @"人设", @"历史与聊天总结", @"工具与会话", @"密友与隐藏会话"];
     self.rows = @[
         @[@"启用插件", @"API 地址 (Base URL)", @"API Key", @"模型名称", @"温度", @"最大 Token", @"请求超时(秒)", @"测试 API 连通性"],
         @[@"启用自动回复", @"允许群聊回复", @"群聊仅 @我 时回复", @"回复延迟(秒)", @"冷却时间(秒)", @"回复最大长度", @"仅指定白名单会话", @"白名单会话", @"触发关键词"],
         @[@"当前人设", @"编辑全局人设", @"新增自定义人设", @"管理自定义人设"],
         @[@"上下文历史条数", @"从微信补拉历史", @"启用聊天总结", @"总结触发词", @"总结条数", @"总结不发到群内", @"总结提示词"],
-        @[@"添加当前聊天到白名单", @"导入当前聊天历史", @"立即总结当前聊天", @"清空当前聊天历史", @"导出配置 JSON", @"重新加载配置文件", @"查看诊断日志"]
+        @[@"添加当前聊天到白名单", @"导入当前聊天历史", @"立即总结当前聊天", @"清空当前聊天历史", @"导出配置 JSON", @"重新加载配置文件", @"查看诊断日志"],
+        @[@"启用会话隐藏", @"密友会话列表", @"隐藏会话列表", @"将当前聊天设为密友", @"隐藏当前聊天", @"密友会话置顶", @"恢复全部隐藏会话", @"隐藏管理密码"]
     ];
     // 毛玻璃材质 + 降低透明度无障碍适配
     if (UIAccessibilityIsReduceTransparencyEnabled()) {
@@ -244,6 +246,22 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
                 case 3: return c.summaryTrigger;
                 case 4: return [NSString stringWithFormat:@"%ld 条", (long)c.summaryMessageCount];
                 case 5: return c.summarySendToChat ? @"关（仅弹窗）" : @"开（仅弹窗）";
+                default: return @"";
+            }
+        case 5:
+            switch (indexPath.row) {
+                case 0: return c.vaultHideEnabled ? @"开" : @"关";
+                case 1: return [NSString stringWithFormat:@"%lu 个密友", (unsigned long)c.vaultFavoriteSessions.count];
+                case 2: return [NSString stringWithFormat:@"%lu 个隐藏", (unsigned long)c.vaultHiddenSessions.count];
+                case 3: {
+                    NSString *cur = WAFindCurrentChatSession();
+                    return cur.length ? ([c isSessionFavorite:cur] ? @"已设为密友" : @"点击设为密友") : @"不在聊天页";
+                }
+                case 4: {
+                    NSString *cur = WAFindCurrentChatSession();
+                    return cur.length ? ([c isSessionHidden:cur] ? @"已隐藏" : @"点击隐藏") : @"不在聊天页";
+                }
+                case 5: return c.vaultTopEnabled ? @"开" : @"关";
                 default: return @"";
             }
         default: return @"";
@@ -513,6 +531,77 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
             case 6:
                 [self alertMessage:WADiagReadTail()];
                 break;
+        }
+    }
+    if (indexPath.section == 5) {
+        NSString *cur = WAFindCurrentChatSession();
+        switch (indexPath.row) {
+            case 0: { toggle(@"启用会话隐藏", c.vaultHideEnabled, ^(BOOL v){
+                c.vaultHideEnabled = v;
+                if (v) dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault refreshMainSessionList]; });
+            });
+            } break;
+            case 1: {
+                editText(@"密友会话列表（每行一个 wxid_xxx 或 群id@chatroom）",
+                         [c.vaultFavoriteSessions componentsJoinedByString:@"\n"], NO, ^(NSString *s) {
+                    NSMutableArray *arr = [NSMutableArray array];
+                    for (NSString *line in [s componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+                        NSString *t = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                        if (t.length) [arr addObject:t];
+                    }
+                    c.vaultFavoriteSessions = arr;
+                });
+                break;
+            }
+            case 2: {
+                editText(@"隐藏会话列表（每行一个 wxid_xxx 或 群id@chatroom）",
+                         [c.vaultHiddenSessions componentsJoinedByString:@"\n"], NO, ^(NSString *s) {
+                    NSMutableArray *arr = [NSMutableArray array];
+                    for (NSString *line in [s componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+                        NSString *t = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                        if (t.length) [arr addObject:t];
+                    }
+                    c.vaultHiddenSessions = arr;
+                    dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault refreshMainSessionList]; });
+                });
+                break;
+            }
+            case 3: {
+                if (!cur.length) { [self alertMessage:@"当前不在聊天页面"]; return; }
+                BOOL fav = ![c isSessionFavorite:cur];
+                [c setSessionFavorite:cur favorite:fav];
+                done();
+                [self alertMessage:fav ? @"已将当前聊天加入密友" : @"已将当前聊天移出密友"];
+                break;
+            }
+            case 4: {
+                if (!cur.length) { [self alertMessage:@"当前不在聊天页面"]; return; }
+                BOOL hide = ![c isSessionHidden:cur];
+                [c setSessionHidden:cur hidden:hide];
+                if (hide && !c.vaultHideEnabled) c.vaultHideEnabled = YES;
+                done();
+                dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault refreshMainSessionList]; });
+                [self alertMessage:hide ? @"已隐藏当前聊天（可在设置中恢复）" : @"已恢复当前聊天"];
+                break;
+            }
+            case 5: { toggle(@"密友会话置顶", c.vaultTopEnabled, ^(BOOL v){
+                c.vaultTopEnabled = v;
+                if (v) {
+                    dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault applyFavoriteTop]; });
+                }
+            });
+            } break;
+            case 6: {
+                [c clearHiddenSessions];
+                done();
+                dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault refreshMainSessionList]; });
+                [self alertMessage:@"已恢复全部隐藏会话"];
+                break;
+            }
+            case 7: {
+                editText(@"隐藏管理密码（可选）", c.vaultPassword, YES, ^(NSString *s){ c.vaultPassword = s; });
+                break;
+            }
         }
     }
 }

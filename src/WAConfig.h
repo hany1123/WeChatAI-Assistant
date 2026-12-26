@@ -49,6 +49,13 @@
 
 @property (nonatomic, assign) BOOL floatingButton;
 
+// 密友 / 隐藏会话（MiYou 密友功能安全子集）
+@property (nonatomic, assign) BOOL vaultHideEnabled;
+@property (nonatomic, assign) BOOL vaultTopEnabled;
+@property (nonatomic, copy) NSString *vaultPassword;
+@property (nonatomic, copy) NSArray<NSString *> *vaultHiddenSessions;
+@property (nonatomic, copy) NSArray<NSString *> *vaultFavoriteSessions;
+
 + (instancetype)shared;
 - (void)load;
 - (void)save;
@@ -57,6 +64,11 @@
 - (NSString *)systemPromptForSession:(NSString *)session;
 - (BOOL)isSessionAllowed:(NSString *)session;
 - (void)setSessionEnabled:(NSString *)session enabled:(BOOL)enabled;
+- (BOOL)isSessionHidden:(NSString *)session;
+- (BOOL)isSessionFavorite:(NSString *)session;
+- (void)setSessionHidden:(NSString *)session hidden:(BOOL)hidden;
+- (void)setSessionFavorite:(NSString *)session favorite:(BOOL)favorite;
+- (void)clearHiddenSessions;
 - (BOOL)matchesKeyword:(NSString *)text;
 - (NSDictionary *)toDict;
 @end

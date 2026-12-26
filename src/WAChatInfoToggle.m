@@ -54,35 +54,88 @@ static BOOL WAOwnsClassMethod(Class cls, SEL sel) {
     return found;
 }
 
-static Class WAFindClassWithClassMethod(SEL sel) {
-    // 优先微信 8.0.75 已知表格 section 管理器，避免命中 WCColor 等元类继承的无关类
-    for (NSString *name in @[@"WCTableViewSectionManager", @"WCTableViewManager",
-                             @"WCTableViewCellFactory", @"MMTableViewSectionInfo"]) {
+static NSArray<Class> *WACandidateFactoryClasses(SEL sel) {
+    // MiYou 反汇编（0x76ecb4~0x76ed20）证实：getSectionAt: 返回 section 接收 addCell:，
+    // switchCellForSel:target:title:on: 由宿主 cell 工厂类自身实现。
+    // 必须 WAOwnsClassMethod 仅认自身实现，排除元类继承链误选 WCColor 等无关类。
+    NSMutableArray<Class> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSArray<NSString *> *known = @[
+        @"WCTableViewSectionInfo", @"WCTableViewSectionManager", @"WCTableViewManager",
+        @"WCTableViewCellFactory", @"MMTableViewSectionInfo", @"MMSectionInfo",
+        @"WCTableViewCellData", @"MMTableViewCellFactory"
+    ];
+    for (NSString *name in known) {
         Class c = objc_getClass(name.UTF8String);
-        if (c && class_getClassMethod(c, sel)) {
-            WADiagLog(@"cell 工厂命中已知类: %@ (%@)", name, NSStringFromSelector(sel));
-            return c;
+        if (c && WAOwnsClassMethod(c, sel) && ![seen containsObject:name]) {
+            [out addObject:c];
+            [seen addObject:name];
         }
     }
     int count = objc_getClassList(NULL, 0);
-    if (count <= 0) return Nil;
-    Class *list = (Class *)malloc(sizeof(Class) * count);
-    objc_getClassList(list, count);
-    Class preferred = Nil, fallback = Nil;
-    for (int i = 0; i < count; i++) {
-        Class c = list[i];
-        if (!WAOwnsClassMethod(c, sel)) continue;  // 仅自身实现，排除元类链继承
-        NSString *n = NSStringFromClass(c);
-        if ([n containsString:@"TableView"] || [n containsString:@"Section"] || [n containsString:@"Cell"]) {
-            preferred = c;
-            break;
+    if (count > 0) {
+        Class *list = (Class *)malloc(sizeof(Class) * count);
+        objc_getClassList(list, count);
+        for (int i = 0; i < count; i++) {
+            Class c = list[i];
+            NSString *n = NSStringFromClass(c);
+            if ([n hasPrefix:@"WA"] || [n hasPrefix:@"MiYou"] || [n hasPrefix:@"MY"] || [n hasPrefix:@"DA"]) continue;
+            if ([seen containsObject:n]) continue;
+            if (!WAOwnsClassMethod(c, sel)) continue;
+            if ([n containsString:@"TableView"] || [n containsString:@"Section"] || [n containsString:@"Cell"]) {
+                [out addObject:c];
+                [seen addObject:n];
+            }
         }
-        if (!fallback) fallback = c;
+        free(list);
     }
-    free(list);
-    Class chosen = preferred ?: fallback;
-    WADiagLog(@"cell 工厂探测: %@ -> %@", NSStringFromSelector(sel), chosen ? NSStringFromClass(chosen) : @"nil");
-    return chosen;
+    return out;
+}
+
+static id WABuildSwitchCell(id section, id vc, SEL toggleSel, NSString *title, BOOL on, Class *usedClsOut) {
+    SEL sel = @selector(switchCellForSel:target:title:on:);
+    // 优先：section 自身实现该实例方法
+    if ([section respondsToSelector:sel]) {
+        @try {
+            id cell = ((id (*)(id, SEL, SEL, id, NSString *, BOOL))objc_msgSend)
+                (section, sel, toggleSel, vc, title, on);
+            if (cell) { if (usedClsOut) *usedClsOut = [section class]; return cell; }
+        } @catch (NSException *e) {
+            WADiagLog(@"section 开关 cell 构造失败: %@", e.reason);
+        }
+    }
+    // 次选：宿主类工厂方法（仅自身实现）
+    for (Class cls in WACandidateFactoryClasses(sel)) {
+        @try {
+            id cell = ((id (*)(id, SEL, SEL, id, NSString *, BOOL))objc_msgSend)
+                (cls, sel, toggleSel, vc, title, on);
+            if (cell) { if (usedClsOut) *usedClsOut = cls; return cell; }
+        } @catch (NSException *e) {
+            WADiagLog(@"工厂 %@ 开关 cell 构造失败: %@", NSStringFromClass(cls), e.reason);
+        }
+    }
+    return nil;
+}
+
+static id WABuildNormalCell(id section, id vc, SEL actionSel, NSString *title, Class *usedClsOut) {
+    NSArray<NSString *> *names = @[@"normalCellForSel:target:title:accessoryType:",
+                                   @"normalCellForSel:target:title:rightValue:"];
+    for (NSString *name in names) {
+        SEL sel = NSSelectorFromString(name);
+        BOOL rightValue = [name containsString:@"rightValue"];
+        NSMutableArray<id> *receivers = [NSMutableArray array];
+        if ([section respondsToSelector:sel]) [receivers addObject:section];
+        [receivers addObjectsFromArray:WACandidateFactoryClasses(sel)];
+        for (id recv in receivers) {
+            @try {
+                id cell = rightValue ?
+                    ((id (*)(id, SEL, SEL, id, NSString *, id))objc_msgSend)(recv, sel, actionSel, vc, title, @"") :
+                    ((id (*)(id, SEL, SEL, id, NSString *, NSInteger))objc_msgSend)(recv, sel, actionSel, vc, title, 1);
+                if (cell) { if (usedClsOut) *usedClsOut = [recv class]; return cell; }
+            } @catch (NSException *e) {}
+        }
+    }
+    return nil;
 }
 
 static void WAScanObjectForSession(id obj, int depth, NSMutableSet *visited, NSMutableArray<NSString *> *out) {
@@ -329,35 +382,22 @@ static void WAInstallChatInfoHooks(void) {
         if (!class_getInstanceMethod(cls, toggleSel)) class_addMethod(cls, toggleSel, (IMP)WAToggleAIAssistant, "v@:Q");
         if (!class_getInstanceMethod(cls, testSel)) class_addMethod(cls, testSel, (IMP)WARunConnectionTest, "v@:");
 
-        SEL switchCellSel = @selector(switchCellForSel:target:title:on:);
-        SEL normalCellSel = @selector(normalCellForSel:target:title:accessoryType:);
-        Class switchCls = WAFindClassWithClassMethod(switchCellSel);
-        Class normalCls = WAFindClassWithClassMethod(normalCellSel);
         // 仅插入宿主工厂生成的 cell；原生 UITableViewCell 与宿主 cellData 类型不兼容，禁止塞入
-        if (switchCls) {
+        Class switchCls = Nil, normalCls = Nil;
+        BOOL on = [[WAConfig shared] isSessionAllowed:session];
+        id cell = WABuildSwitchCell(section, vc, toggleSel, @"启用 AI 助手", on, &switchCls);
+        if (cell) {
             @try {
-                BOOL on = [[WAConfig shared] isSessionAllowed:session];
-                id cell = ((id (*)(id, SEL, SEL, id, NSString *, BOOL))objc_msgSend)
-                    (switchCls, switchCellSel, toggleSel, vc, @"启用 AI 助手", on);
-                if (cell) {
-                    ((void (*)(id, SEL, id))objc_msgSend)(section, @selector(addCell:), cell);
-                    inserted++;
-                }
-            } @catch (NSException *e) {
-                WADiagLog(@"宿主开关 cell 构造失败: %@", e.reason);
-            }
+                ((void (*)(id, SEL, id))objc_msgSend)(section, @selector(addCell:), cell);
+                inserted++;
+            } @catch (NSException *e) { WADiagLog(@"聊天详情开关 addCell 失败: %@", e.reason); }
         }
-        if (normalCls) {
+        id testCell = WABuildNormalCell(section, vc, testSel, @"测试 AI 接口连通性", &normalCls);
+        if (testCell) {
             @try {
-                id testCell = ((id (*)(id, SEL, SEL, id, NSString *, NSInteger))objc_msgSend)
-                    (normalCls, normalCellSel, testSel, vc, @"测试 AI 接口连通性", 1);
-                if (testCell) {
-                    ((void (*)(id, SEL, id))objc_msgSend)(section, @selector(addCell:), testCell);
-                    inserted++;
-                }
-            } @catch (NSException *e) {
-                WADiagLog(@"宿主测试 cell 构造失败: %@", e.reason);
-            }
+                ((void (*)(id, SEL, id))objc_msgSend)(section, @selector(addCell:), testCell);
+                inserted++;
+            } @catch (NSException *e) { WADiagLog(@"聊天详情测试 cell addCell 失败: %@", e.reason); }
         }
         if (inserted > 0) {
             objc_setAssociatedObject(section, &kWASectionInjectedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);

@@ -90,6 +90,12 @@ static NSString * const kWADefaultSummaryPrompt =
     self.summarySystemPrompt = kWADefaultSummaryPrompt;
 
     self.floatingButton = NO;
+
+    self.vaultHideEnabled = NO;
+    self.vaultTopEnabled = NO;
+    self.vaultPassword = @"";
+    self.vaultHiddenSessions = @[];
+    self.vaultFavoriteSessions = @[];
 }
 
 - (instancetype)init {
@@ -146,7 +152,14 @@ static NSString * const kWADefaultSummaryPrompt =
             @"sendToChat": @(self.summarySendToChat),
             @"systemPrompt": self.summarySystemPrompt
         },
-        @"ui": @{ @"floatingButton": @(self.floatingButton) }
+        @"ui": @{ @"floatingButton": @(self.floatingButton) },
+        @"vault": @{
+            @"hideEnabled": @(self.vaultHideEnabled),
+            @"topEnabled": @(self.vaultTopEnabled),
+            @"password": self.vaultPassword,
+            @"hiddenSessions": self.vaultHiddenSessions,
+            @"favoriteSessions": self.vaultFavoriteSessions
+        }
     };
 }
 
@@ -251,7 +264,30 @@ static NSString * const kWADefaultSummaryPrompt =
     if ([ui isKindOfClass:[NSDictionary class]] && ui[@"floatingButton"]) {
         self.floatingButton = [ui[@"floatingButton"] boolValue];
     }
-    WA_LOG(@"已加载配置: %@ (模型=%@, 白名单=%lu个会话)", path, self.model, (unsigned long)self.allowedSessions.count);
+    NSDictionary *vault = root[@"vault"];
+    if ([vault isKindOfClass:[NSDictionary class]]) {
+        if (vault[@"hideEnabled"]) self.vaultHideEnabled = [vault[@"hideEnabled"] boolValue];
+        if (vault[@"topEnabled"]) self.vaultTopEnabled = [vault[@"topEnabled"] boolValue];
+        if (vault[@"password"]) self.vaultPassword = WAStringOrEmpty(vault[@"password"]);
+        if ([vault[@"hiddenSessions"] isKindOfClass:[NSArray class]]) {
+            NSMutableArray *arr = [NSMutableArray array];
+            for (id x in vault[@"hiddenSessions"]) {
+                NSString *s = WAStringOrEmpty(x);
+                if (s.length) [arr addObject:s];
+            }
+            self.vaultHiddenSessions = arr;
+        }
+        if ([vault[@"favoriteSessions"] isKindOfClass:[NSArray class]]) {
+            NSMutableArray *arr = [NSMutableArray array];
+            for (id x in vault[@"favoriteSessions"]) {
+                NSString *s = WAStringOrEmpty(x);
+                if (s.length) [arr addObject:s];
+            }
+            self.vaultFavoriteSessions = arr;
+        }
+    }
+    WA_LOG(@"已加载配置: %@ (模型=%@, 白名单=%lu个会话, 隐藏=%lu个)", path, self.model,
+           (unsigned long)self.allowedSessions.count, (unsigned long)self.vaultHiddenSessions.count);
 }
 
 - (void)save {
@@ -315,6 +351,40 @@ static NSString * const kWADefaultSummaryPrompt =
     [self save];
     WADiagLog(@"会话 %@ AI 开关已%@ (白名单模式=%@)", session, enabled ? @"开启" : @"关闭", self.whitelistMode ? @"是" : @"否");
     WA_LOG(@"会话 %@ AI 开关已%@", session, enabled ? @"开启" : @"关闭");
+}
+
+- (BOOL)isSessionHidden:(NSString *)session {
+    return session.length && [self.vaultHiddenSessions containsObject:session];
+}
+
+- (BOOL)isSessionFavorite:(NSString *)session {
+    return session.length && [self.vaultFavoriteSessions containsObject:session];
+}
+
+- (void)setSessionHidden:(NSString *)session hidden:(BOOL)hidden {
+    if (!session.length) return;
+    NSMutableArray *arr = [NSMutableArray arrayWithArray:self.vaultHiddenSessions];
+    [arr removeObject:session];
+    if (hidden) [arr addObject:session];
+    self.vaultHiddenSessions = arr;
+    [self save];
+    WADiagLog(@"密友·隐藏会话 %@ -> %@", session, hidden ? @"隐藏" : @"恢复");
+}
+
+- (void)setSessionFavorite:(NSString *)session favorite:(BOOL)favorite {
+    if (!session.length) return;
+    NSMutableArray *arr = [NSMutableArray arrayWithArray:self.vaultFavoriteSessions];
+    [arr removeObject:session];
+    if (favorite) [arr addObject:session];
+    self.vaultFavoriteSessions = arr;
+    [self save];
+    WADiagLog(@"密友·密友会话 %@ -> %@", session, favorite ? @"加入" : @"移出");
+}
+
+- (void)clearHiddenSessions {
+    self.vaultHiddenSessions = @[];
+    [self save];
+    WADiagLog(@"密友·已恢复全部隐藏会话");
 }
 
 - (BOOL)matchesKeyword:(NSString *)text {

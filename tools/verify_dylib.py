@@ -10,11 +10,15 @@ REQUIRED = [
     b'UIAccessibilityIsReduceMotionEnabled', b'UIViewPropertyAnimator', b'UIFontMetrics',
     b'switchCellForSel:target:title:on:', b'm_tableViewInfo', b'WeChatAI/diag.txt', b'whitelistMode',
     b'reloadTableData', b'chat/completions', b'Authorization', b'choices',
+    b'WCTableViewSectionInfo', b'rebuildMainSessions', b'updateMainSessionList',
+    b'TopSessionByName:', b'vaultHiddenSessions', b'vaultFavoriteSessions',
     'AI'.encode('utf-16-le'), 'API'.encode('utf-16-le'), '人设'.encode('utf-16-le'),
     '聊天总结'.encode('utf-16-le'), '白名单会话'.encode('utf-16-le'),
     '启用 AI 助手'.encode('utf-16-le'), '测试 AI 接口连通性'.encode('utf-16-le'),
     '测试 API 连通性'.encode('utf-16-le'), '仅指定白名单会话'.encode('utf-16-le'),
-    '查看诊断日志'.encode('utf-16-le'), '聊天详情已插入'.encode('utf-16-le'),
+    '查看诊断日志'.encode('utf-16-le'), '聊天详情注入结果'.encode('utf-16-le'),
+    '密友与隐藏会话'.encode('utf-16-le'), '启用会话隐藏'.encode('utf-16-le'),
+    '隐藏当前聊天'.encode('utf-16-le'), '恢复全部隐藏会话'.encode('utf-16-le'),
 ]
 
 def main(path):
