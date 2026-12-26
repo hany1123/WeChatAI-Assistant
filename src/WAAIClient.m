@@ -28,6 +28,9 @@
     BOOL isGroup = [session containsString:@"@chatroom"];
     for (WAMessage *m in hist) {
         NSString *text = m.text.length ? m.text : @"";
+        if ([text isEqualToString:@"[图片]"]) {
+            text = m.isSelf ? @"[我发了一张图片]" : @"[对方发来一张图片]";
+        }
         if (m.isSelf) {
             [arr addObject:@{@"role": @"assistant", @"content": text}];
         } else {
@@ -265,6 +268,9 @@
         sys = [sys stringByAppendingString:@"\n当前为微信群聊，历史内容中的「昵称: 内容」表示对应成员发言，请结合多位成员的历史对话理解语境，用我的口吻接话。"];
     }
     WADiagLog(@"buildChatRequest: %@ 系统提示词+拟人块=%lu 字", session, (unsigned long)sys.length);
+    if ([trigger.text isEqualToString:@"[图片]"]) {
+        sys = [sys stringByAppendingString:@"\n\n【提示】对方刚发来一张图片，你此刻看不到图片内容。请像真人一样自然接一句（比如让对方说说图里是什么、或者直接接话），不要编造图片内容，也不要提 AI 或“无法识别图片”。"];
+    }
     NSMutableArray *payload = [NSMutableArray arrayWithObject:@{@"role": @"system", @"content": sys}];
     [payload addObjectsFromArray:messages];
     WA_LOG(@"会话 %@ 发送 %lu 条上下文", session, (unsigned long)(payload.count - 1));

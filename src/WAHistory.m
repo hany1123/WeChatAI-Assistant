@@ -212,8 +212,10 @@
 - (WAMessage *)messageFromWrap:(id)wrap session:(NSString *)session {
     if (!wrap) return nil;
     unsigned int type = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue];
-    if (type != 1) return nil;
+    // 1=文本，3=图片；其余类型（语音/视频/表情/系统消息等）暂不处理
+    if (type != 1 && type != 3) return nil;
     NSString *content = WAStringOrEmpty([wrap valueForKey:@"m_nsContent"]);
+    if (type == 3) content = @"[图片]";
     if (!content.length) return nil;
     NSString *from = WAStringOrEmpty([wrap valueForKey:@"m_nsFromUsr"]);
     NSString *to = WAStringOrEmpty([wrap valueForKey:@"m_nsToUsr"]);
