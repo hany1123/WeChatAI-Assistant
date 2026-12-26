@@ -312,8 +312,8 @@ static IMP WAReplaceVoidMethod(Class cls, const char *selName, IMP newImp, NSStr
     }
 
     WADiagLog(@"聊天详情 hook 安装完成: group=%d single=%d",
-              (gWAGroupOrigReloadProfile || gWAGroupOrigReloadTableData) != NULL,
-              (gWASingleOrigInitData || gWASingleOrigReloadTableView) != NULL);
+              (gWAGroupOrigReloadProfile != NULL || gWAGroupOrigReloadTableData != NULL),
+              (gWASingleOrigInitData != NULL || gWASingleOrigReloadTableView != NULL));
 }
 
 @end
