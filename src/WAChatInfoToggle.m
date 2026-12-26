@@ -16,8 +16,9 @@
 //       addInfoAndPermissionSection + addAlbumSection + addMsgActionView）→ [[m_tableViewInfo getTableView] reloadData] (0xb23c7ec)
 //  3) 开关回调链：WCTableViewNormalCellManager -switchDidChanged: @ 0xa82b5e0
 //       → [rightConfig setAccssoryOn:]
-//       → [rightConfig.accssoryTarget performSelector:rightConfig.accssoryAction withObject:sender withObject:self]
-//     即 target 收到 -(void)action:(id)sender，sender 为 UISwitch；宿主自身回调（如 -setMuteStatus:）也只有一个参数。
+//       → 若 accssoryTarget / accssoryAction 存在：performSelector:withObject:withObject:
+//         传入 (leftConfig.title 文本 NSString, @(on) NSNumber)，不是 UISwitch
+//       → WAChatSwitchTarget 按 UISwitch / NSNumber 两种形态解析开关状态
 //  4) 8.0.81 已无 WCTableViewSectionInfo 类；section 工厂为 +WCTableViewSectionManager，cell 工厂为
 //     +WCTableViewCellManager / +WCTableViewNormalCellManager，管理器为 WCTableViewManager（MMTableViewInfo 继承它）。
 //
@@ -33,32 +34,39 @@
 
 static BOOL gWAInstalled = NO;
 static IMP gWAGroupOrigReloadProfile = NULL;
+static IMP gWAGroupOrigReloadTableData = NULL;
 static IMP gWASingleOrigInitData = NULL;
+static IMP gWASingleOrigReloadTableView = NULL;
 static char kWASectionAssocKey;
 
 // 开关回调目标：每个会话持有一个，常驻内存（accssoryTarget 可能以 weak 持有）
 @interface WAChatSwitchTarget : NSObject
 @property (nonatomic, copy) NSString *session;
-- (void)waToggleAIAssistant:(id)sender;
+// 宿主用 performSelector:withObject:withObject: 回调：(标题 NSString, @(on) NSNumber)
+- (void)waToggleAIAssistant:(id)first withObject:(id)second;
 @end
 
 static NSMutableDictionary<NSString *, WAChatSwitchTarget *> *gWASwitchTargets = nil;
 
 @implementation WAChatSwitchTarget
 
-- (void)waToggleAIAssistant:(id)sender {
+- (void)waToggleAIAssistant:(id)first withObject:(id)second {
     if (!self.session.length) return;
     BOOL on;
-    if ([sender isKindOfClass:[UISwitch class]]) {
-        on = [(UISwitch *)sender isOn];
-    } else if ([sender isKindOfClass:[NSNumber class]]) {
-        on = [(NSNumber *)sender boolValue];
+    if ([second isKindOfClass:[NSNumber class]]) {
+        on = [(NSNumber *)second boolValue];
+    } else if ([first isKindOfClass:[UISwitch class]]) {
+        on = [(UISwitch *)first isOn];
+    } else if ([first isKindOfClass:[NSNumber class]]) {
+        on = [(NSNumber *)first boolValue];
     } else {
         on = ![[WAConfig shared] isSessionAllowed:self.session];
     }
     [[WAConfig shared] setSessionEnabled:self.session enabled:on];
-    WADiagLog(@"聊天详情开关触发: on=%d session=%@ sender=%@",
-              on, self.session, sender ? NSStringFromClass([sender class]) : @"nil");
+    WADiagLog(@"聊天详情开关触发: on=%d session=%@ arg0=%@ arg1=%@",
+              on, self.session,
+              first ? NSStringFromClass([first class]) : @"nil",
+              second ? NSStringFromClass([second class]) : @"nil");
 }
 
 + (WAChatSwitchTarget *)targetForSession:(NSString *)session {
@@ -175,7 +183,7 @@ static void WAInjectSwitchSection(id owner, NSString *stage) {
         WAChatSwitchTarget *target = [WAChatSwitchTarget targetForSession:session];
         BOOL on = [[WAConfig shared] isSessionAllowed:session];
         id cell = ((id (*)(id, SEL, SEL, id, NSString *, BOOL))objc_msgSend)(
-            (id)cellCls, switchSel, @selector(waToggleAIAssistant:), target, @"启用 AI 助手", on);
+            (id)cellCls, switchSel, @selector(waToggleAIAssistant:withObject:), target, @"启用 AI 助手", on);
         if (!cell) {
             WADiagLog(@"聊天详情注入失败(%@): switchCellForSel 返回 nil", stage);
             return;
@@ -213,6 +221,14 @@ static void WAGroupReloadProfileIMP(id self, SEL _cmd) {
     WAInjectSwitchSection(self, @"group.reloadProfileTableData");
 }
 
+// 群聊详情兜底：旧版微信（无 reloadProfileTableData）挂在 -reloadTableData
+static void WAGroupReloadTableDataIMP(id self, SEL _cmd) {
+    if (gWAGroupOrigReloadTableData) {
+        ((void (*)(id, SEL))gWAGroupOrigReloadTableData)(self, _cmd);
+    }
+    WAInjectSwitchSection(self, @"group.reloadTableData");
+}
+
 // 单聊详情：WeixinContactInfoAssist -initData (v16@0:8 @ 0xb23a79c)
 static void WASingleInitDataIMP(id self, SEL _cmd) {
     if (gWASingleOrigInitData) {
@@ -221,16 +237,43 @@ static void WASingleInitDataIMP(id self, SEL _cmd) {
     WAInjectSwitchSection(self, @"single.initData");
 }
 
-static IMP WAReplaceIfVoid(Class cls, const char *selName, IMP newImp) {
-    if (!cls) return NULL;
+// 单聊详情兜底：旧版微信（无 initData）挂在 -reloadTableView
+static void WASingleReloadTableViewIMP(id self, SEL _cmd) {
+    if (gWASingleOrigReloadTableView) {
+        ((void (*)(id, SEL))gWASingleOrigReloadTableView)(self, _cmd);
+    }
+    WAInjectSwitchSection(self, @"single.reloadTableView");
+}
+
+// 注意：method_getTypeEncoding 返回的是带偏移的完整编码（如 "v16@0:8"），
+// 不能用 "v@:" 前缀比较（v1.6.0 因此两个 hook 全部被判 FAIL）。只校验首字符为 v（void 返回）。
+static IMP WAReplaceVoidMethod(Class cls, const char *selName, IMP newImp, NSString *tag) {
+    if (!cls) {
+        WADiagLog(@"hook 失败(%@): 类不存在", tag);
+        return NULL;
+    }
     SEL sel = sel_registerName(selName);
     Method m = class_getInstanceMethod(cls, sel);
-    if (!m) return NULL;
+    if (!m) {
+        WADiagLog(@"hook 失败(%@): %@ 上无方法 -%s", tag, NSStringFromClass(cls), selName);
+        return NULL;
+    }
     const char *enc = method_getTypeEncoding(m);
-    if (!enc || strncmp(enc, "v@:", 3) != 0) return NULL;
+    if (!enc || enc[0] != 'v') {
+        WADiagLog(@"hook 失败(%@): -%s 返回类型非 void enc=%s", tag, selName, enc ? enc : "(null)");
+        return NULL;
+    }
     IMP orig = method_getImplementation(m);
-    if (!orig || orig == newImp) return NULL;
+    if (!orig) {
+        WADiagLog(@"hook 失败(%@): -%s 原 IMP 为空", tag, selName);
+        return NULL;
+    }
+    if (orig == newImp) {
+        WADiagLog(@"hook 跳过(%@): -%s 已指向本插件实现", tag, selName);
+        return NULL;
+    }
     method_setImplementation(m, newImp);
+    WADiagLog(@"hook 成功(%@): %@ -%s enc=%s", tag, NSStringFromClass(cls), selName, enc);
     return orig;
 }
 
@@ -242,24 +285,35 @@ static IMP WAReplaceIfVoid(Class cls, const char *selName, IMP newImp) {
 
     Class groupCls = objc_getClass("ChatRoomInfoViewController");
     if (groupCls) {
-        gWAGroupOrigReloadProfile = WAReplaceIfVoid(groupCls, "reloadProfileTableData", (IMP)WAGroupReloadProfileIMP);
-        WADiagLog(@"hook 群聊详情 %@ -reloadProfileTableData: %@",
-                  NSStringFromClass(groupCls), gWAGroupOrigReloadProfile ? @"OK" : @"FAIL");
+        gWAGroupOrigReloadProfile = WAReplaceVoidMethod(groupCls, "reloadProfileTableData",
+                                                        (IMP)WAGroupReloadProfileIMP, @"group.reloadProfileTableData");
+        if (!gWAGroupOrigReloadProfile) {
+            gWAGroupOrigReloadTableData = WAReplaceVoidMethod(groupCls, "reloadTableData",
+                                                              (IMP)WAGroupReloadTableDataIMP, @"group.reloadTableData(兜底)");
+        }
+        WADiagLog(@"群聊详情 hook: profile=%d reloadTableData=%d",
+                  gWAGroupOrigReloadProfile != NULL, gWAGroupOrigReloadTableData != NULL);
     } else {
         WADiagLog(@"未找到 ChatRoomInfoViewController");
     }
 
     Class singleCls = objc_getClass("WeixinContactInfoAssist");
     if (singleCls) {
-        gWASingleOrigInitData = WAReplaceIfVoid(singleCls, "initData", (IMP)WASingleInitDataIMP);
-        WADiagLog(@"hook 单聊详情 %@ -initData: %@",
-                  NSStringFromClass(singleCls), gWASingleOrigInitData ? @"OK" : @"FAIL");
+        gWASingleOrigInitData = WAReplaceVoidMethod(singleCls, "initData",
+                                                    (IMP)WASingleInitDataIMP, @"single.initData");
+        if (!gWASingleOrigInitData) {
+            gWASingleOrigReloadTableView = WAReplaceVoidMethod(singleCls, "reloadTableView",
+                                                               (IMP)WASingleReloadTableViewIMP, @"single.reloadTableView(兜底)");
+        }
+        WADiagLog(@"单聊详情 hook: initData=%d reloadTableView=%d",
+                  gWASingleOrigInitData != NULL, gWASingleOrigReloadTableView != NULL);
     } else {
         WADiagLog(@"未找到 WeixinContactInfoAssist");
     }
 
     WADiagLog(@"聊天详情 hook 安装完成: group=%d single=%d",
-              gWAGroupOrigReloadProfile != NULL, gWASingleOrigInitData != NULL);
+              (gWAGroupOrigReloadProfile || gWAGroupOrigReloadTableData) != NULL,
+              (gWASingleOrigInitData || gWASingleOrigReloadTableView) != NULL);
 }
 
 @end
