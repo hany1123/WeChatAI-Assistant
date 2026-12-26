@@ -150,7 +150,7 @@ static void WAUpdateMainSessionListIMP(id self, SEL _cmd) {
         Method m = class_getInstanceMethod(cls, rebuildSel);
         const char *enc = method_getTypeEncoding(m);
         IMP orig = method_getImplementation(m);
-        if (enc && strncmp(enc, "v@:", 3) == 0 && orig && orig != (IMP)WARebuildMainSessionsIMP) {
+        if (enc && enc[0] == 'v' && orig && orig != (IMP)WARebuildMainSessionsIMP) {
             gOrigRebuildMainSessions = orig;
             class_replaceMethod(cls, rebuildSel, (IMP)WARebuildMainSessionsIMP, enc);
             WADiagLog(@"密友·已 hook rebuildMainSessions");
@@ -162,7 +162,7 @@ static void WAUpdateMainSessionListIMP(id self, SEL _cmd) {
         Method m = class_getInstanceMethod(cls, updateSel);
         const char *enc = method_getTypeEncoding(m);
         IMP orig = method_getImplementation(m);
-        if (enc && strncmp(enc, "v@:", 3) == 0 && orig && orig != (IMP)WAUpdateMainSessionListIMP) {
+        if (enc && enc[0] == 'v' && orig && orig != (IMP)WAUpdateMainSessionListIMP) {
             gOrigUpdateMainSessionList = orig;
             class_replaceMethod(cls, updateSel, (IMP)WAUpdateMainSessionListIMP, enc);
             WADiagLog(@"密友·已 hook updateMainSessionList");

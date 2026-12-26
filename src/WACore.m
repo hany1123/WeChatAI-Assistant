@@ -5,6 +5,64 @@
 #import "WAChatInfoToggle.h"
 #import "WAChatBarButton.h"
 #import "WAFriendVault.h"
+#include <signal.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <string.h>
+#include <stdio.h>
+
+// ---- 崩溃取证：把未捕获异常 / 致命信号写入 diag.txt，便于真机定位闪退 ----
+static int gWACrashFD = -1;
+
+static void WASigHandler(int sig, siginfo_t *info, void *ucontext) {
+    const char *name = "SIG?";
+    switch (sig) {
+        case SIGSEGV: name = "SIGSEGV(野指针/越界)"; break;
+        case SIGABRT: name = "SIGABRT(abort/异常终止)"; break;
+        case SIGBUS: name = "SIGBUS(内存访问错位)"; break;
+        case SIGILL: name = "SIGILL(非法指令)"; break;
+        case SIGTRAP: name = "SIGTRAP(断点/编译器陷阱)"; break;
+        case SIGFPE: name = "SIGFPE(算术异常)"; break;
+        default: break;
+    }
+    char buf[160];
+    (void)ucontext;
+    int n = snprintf(buf, sizeof(buf), "\n!!! 致命信号 %d %s addr=%p\n",
+                     sig, name, info ? info->si_addr : NULL);
+    if (n > 0 && gWACrashFD >= 0) {
+        ssize_t r = write(gWACrashFD, buf, (size_t)n);
+        (void)r;
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void WAExceptionHandler(NSException *e) {
+    NSString *msg = [NSString stringWithFormat:@"\n!!! 未捕获异常: %@ | reason=%@\nstack:\n%@\n",
+                     e.name, e.reason,
+                     [[e callStackSymbols] componentsJoinedByString:@"\n"]];
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:WADiagFilePath()];
+    if (fh) {
+        [fh seekToEndOfFile];
+        NSData *d = [msg dataUsingEncoding:NSUTF8StringEncoding];
+        [fh writeData:(d.length > 8000 ? [d subdataWithRange:NSMakeRange(0, 8000)] : d)];
+        [fh closeFile];
+    }
+}
+
+static void WAInstallCrashLogger(void) {
+    NSSetUncaughtExceptionHandler(&WAExceptionHandler);
+    gWACrashFD = open([WADiagFilePath() fileSystemRepresentation], O_WRONLY | O_APPEND | O_CREAT, 0644);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = WASigHandler;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigemptyset(&sa.sa_mask);
+    for (int sig = 0; sig < 5; sig++) {
+        int s = (int[]){SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGTRAP}[sig];
+        sigaction(s, &sa, NULL);
+    }
+}
 
 static IMP gOrigAsyncOnAddMsg = NULL;
 static IMP gOrigAddMsg = NULL;
@@ -421,9 +479,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.7.3", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.7.3");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.7.3");
+            (mgr, regSel, @"WeChat AI 助手", @"1.7.4", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.7.4");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.7.4");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -444,8 +502,10 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.7.3（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.7.4（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
+        WAInstallCrashLogger();
+        WADiagLog(@"崩溃取证已启用: diag=%@", WADiagFilePath());
         [[WACore shared] installHooks];
         // 延迟到插件收纳模块初始化完成后再注册入口，成功后不重复注册
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

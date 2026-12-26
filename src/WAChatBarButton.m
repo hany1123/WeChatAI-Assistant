@@ -27,6 +27,13 @@ static IMP gOrigChatViewDidLayout = NULL;
 - (void)onTapAI:(UIButton *)btn;
 @end
 
+// 弱引用包装：避免 OBJC_ASSOCIATION_ASSIGN 在 VC 已释放后留下悬空指针（点击即闪退）
+@interface WAWeakVCRef : NSObject
+@property (nonatomic, weak) UIViewController *vc;
+@end
+@implementation WAWeakVCRef
+@end
+
 @implementation WAChatBarTarget
 + (instancetype)shared {
     static WAChatBarTarget *inst = nil;
@@ -35,9 +42,11 @@ static IMP gOrigChatViewDidLayout = NULL;
     return inst;
 }
 - (void)onTapAI:(UIButton *)btn {
-    id vc = objc_getAssociatedObject(btn, @selector(onTapAI:));
+    id ref = objc_getAssociatedObject(btn, @selector(onTapAI:));
+    UIViewController *vc = [ref isKindOfClass:[WAWeakVCRef class]] ? ((WAWeakVCRef *)ref).vc : nil;
     if (!vc) return;
-    [WAChatBarButton toggleForController:vc];
+    @try { [WAChatBarButton toggleForController:vc]; }
+    @catch (NSException *e) { WADiagLog(@"AI 按钮点击异常: %@", e.reason); }
 }
 @end
 
@@ -82,7 +91,13 @@ static IMP gOrigChatViewDidLayout = NULL;
 
 + (void)attachToController:(id)vc {
     if (![vc isKindOfClass:[UIViewController class]]) return;
+    // 视图层级操作必须在主线程（极端情况下 viewWillAppear 可能在非主线程被调起）
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self attachToController:vc]; });
+        return;
+    }
     UIViewController *c = (UIViewController *)vc;
+    if (c.isBeingDismissed || c.isMovingFromParentViewController) return;
     UIView *view = c.view;
     if (!view) return;
     NSString *session = [self sessionForController:vc];
@@ -98,7 +113,9 @@ static IMP gOrigChatViewDidLayout = NULL;
         [btn setTitle:@"AI" forState:UIControlStateNormal];
         btn.contentEdgeInsets = UIEdgeInsetsMake(0, 7, 0, 7);
         btn.accessibilityLabel = @"AI 助手开关";
-        objc_setAssociatedObject(btn, @selector(onTapAI:), vc, OBJC_ASSOCIATION_ASSIGN);
+        WAWeakVCRef *ref = [[WAWeakVCRef alloc] init];
+        ref.vc = c;
+        objc_setAssociatedObject(btn, @selector(onTapAI:), ref, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [btn addTarget:[WAChatBarTarget shared] action:@selector(onTapAI:) forControlEvents:UIControlEventTouchUpInside];
         [view addSubview:btn];
         // 贴在状态栏下方的导航栏标题行内（聊天页用自绘导航栏，VC 的 safeAreaLayoutGuide.top 已落到导航栏下方，不能用）
@@ -117,7 +134,9 @@ static IMP gOrigChatViewDidLayout = NULL;
     btn.hidden = (session.length == 0);
     BOOL on = session.length ? [[WAConfig shared] isSessionAllowed:session] : NO;
     [self applyStyle:btn on:on];
-    [view bringSubviewToFront:btn];
+    if (btn.superview == view && view.subviews.lastObject != btn) {
+        [view bringSubviewToFront:btn];
+    }
 }
 
 + (void)toggleForController:(id)vc {
@@ -148,9 +167,18 @@ static void WAChatDidLayoutIMP(id self, SEL _cmd) {
     if (gOrigChatViewDidLayout) {
         ((void (*)(id, SEL))gOrigChatViewDidLayout)(self, _cmd);
     }
+    // 关键：绝不能在布局回调里再调用 bringSubviewToFront 触发新一轮布局（会造成 layout 重入死循环 → 闪退/卡死）
+    // 只有按钮不在最上层且层级确实变化时才调整；且调整时不再触发对 VC 布局的反复调用。
     @try {
-        UIButton *btn = (UIButton *)[[(UIViewController *)self view] viewWithTag:kWAChatAIBtnTag];
-        if (btn) [[(UIViewController *)self view] bringSubviewToFront:btn];
+        if (![NSThread isMainThread]) return;
+        UIView *v = [(UIViewController *)self view];
+        if (!v || v.window == nil) return;
+        UIButton *btn = (UIButton *)[v viewWithTag:kWAChatAIBtnTag];
+        if (!btn || btn.hidden || btn.superview != v) return;
+        NSArray *subs = v.subviews;
+        if (subs.lastObject != btn && subs.count > 1) {
+            [v exchangeSubviewAtIndex:[subs indexOfObject:btn] withSubviewAtIndex:subs.count - 1];
+        }
     } @catch (NSException *e) {}
 }
 
