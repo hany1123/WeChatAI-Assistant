@@ -302,8 +302,20 @@ NSString *WAFindCurrentChatSession(void) {
     @try {
         Class wrapCls = objc_getClass("CMessageWrap");
         if (!wrapCls) { WADiagLog(@"发送失败: 未找到 CMessageWrap"); WA_LOG(@"CMessageWrap 构造失败"); return; }
-        id wrap = [wrapCls performSelector:@selector(initWithMsgType:) withObject:@(1)];
-        if (!wrap) { WADiagLog(@"发送失败: CMessageWrap 构造返回 nil"); WA_LOG(@"CMessageWrap 构造失败"); return; }
+        // CMessageWrap 的 initWithMsgType: 是实例方法（此前误用 [cls performSelector:] 当成类方法，报 unrecognized selector）
+        id obj = ((id (*)(id, SEL))objc_msgSend)((id)wrapCls, sel_registerName("alloc"));
+        id wrap = nil;
+        if (obj && [obj respondsToSelector:sel_registerName("initWithMsgType:")]) {
+            wrap = ((id (*)(id, SEL, unsigned int))objc_msgSend)(obj, sel_registerName("initWithMsgType:"), 1u);
+        }
+        if (!wrap) { WADiagLog(@"发送失败: CMessageWrap initWithMsgType: 返回 nil"); WA_LOG(@"CMessageWrap 构造失败"); return; }
+        if (![wrap respondsToSelector:@selector(setM_nsFromUsr:)] ||
+            ![wrap respondsToSelector:@selector(setM_nsToUsr:)] ||
+            ![wrap respondsToSelector:@selector(setM_nsContent:)] ||
+            ![wrap respondsToSelector:@selector(setM_uiStatus:)]) {
+            WADiagLog(@"发送失败: CMessageWrap 缺少必要 setter");
+            return;
+        }
         NSString *me = [self selfWxid];
         if (!me.length) WADiagLog(@"发送警告: 自身 wxid 为空，m_nsFromUsr 将为空");
         [wrap setM_nsFromUsr:me];
@@ -393,9 +405,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.7.1", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.7.1");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.7.1");
+            (mgr, regSel, @"WeChat AI 助手", @"1.7.2", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.7.2");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.7.2");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -416,7 +428,7 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.7.1（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.7.2（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
         [[WACore shared] installHooks];
         // 延迟到插件收纳模块初始化完成后再注册入口，成功后不重复注册
