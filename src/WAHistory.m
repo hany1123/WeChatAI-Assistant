@@ -71,16 +71,30 @@
     for (NSString *f in files) {
         if (![f hasSuffix:@".json"]) continue;
         NSData *data = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:f]];
-        NSArray *arr = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        if (![arr isKindOfClass:[NSArray class]] || arr.count == 0) continue;
+        if (!data.length) continue;
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        NSArray *arr = nil;
+        NSString *sess = nil;
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            id msgs = obj[@"messages"];
+            if ([msgs isKindOfClass:[NSArray class]]) arr = msgs;
+            NSString *ss = obj[@"session"];
+            if ([ss isKindOfClass:[NSString class]] && ss.length) sess = ss;
+        } else if ([obj isKindOfClass:[NSArray class]]) {
+            arr = obj;   // 兼容旧格式（纯数组）
+        }
+        if (!arr.count) continue;
+        if (!sess.length) sess = [f stringByDeletingPathExtension];
         NSMutableArray *msgs = [NSMutableArray array];
         for (id x in arr) {
             WAMessage *m = [WAMessage fromDict:x];
-            if (m && m.text.length) [msgs addObject:m];
+            if (m && m.text.length) {
+                if (!m.session.length) m.session = sess;
+                [msgs addObject:m];
+            }
         }
-        NSString *key = [[f stringByDeletingPathExtension] copy];
         if (msgs.count) {
-            self.buffers[key] = msgs;
+            [self.buffers setObject:msgs forKey:sess];
             for (WAMessage *m in msgs) [self.seenKeys addObject:[self keyForMessage:m]];
         }
     }
@@ -93,9 +107,15 @@
 
 - (void)persistSession:(NSString *)session {
     if (!WAConfig.shared.persistHistory) return;
-    NSMutableArray *arr = self.buffers[session];
-    if (!arr) return;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:arr options:0 error:nil];
+    NSArray *arr = self.buffers[session];
+    if (!arr.count) return;
+    NSMutableArray *dicts = [NSMutableArray arrayWithCapacity:arr.count];
+    for (WAMessage *m in arr) {
+        if ([m isKindOfClass:[WAMessage class]]) [dicts addObject:[m toDict]];
+    }
+    if (!dicts.count) return;
+    NSDictionary *payload = @{@"session": session ?: @"", @"messages": dicts};
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
     if (data) [data writeToFile:[self pathForSession:session] atomically:YES];
 }
 
@@ -182,45 +202,63 @@
         if (completion) completion(0);
         return;
     }
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        NSInteger added = 0;
-        @try {
-            id center = [objc_getClass("MMServiceCenter") defaultCenter];
-            id msgMgr = [center performSelector:@selector(getService:) withObject:objc_getClass("CMessageMgr")];
-            SEL sel = @selector(GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:);
-            if (msgMgr && [msgMgr respondsToSelector:sel]) {
-                unsigned int leftCount = 0;
-                NSArray *wraps = nil;
-                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:[msgMgr methodSignatureForSelector:sel]];
+    // WeChat 消息数据库访问放在主线程，避免后台线程访问宿主 DB/消息缓存引发崩溃
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self loadFromWeChatForSession:session limit:limit completion:completion];
+        });
+        return;
+    }
+    NSInteger added = 0;
+    @try {
+        id center = [objc_getClass("MMServiceCenter") defaultCenter];
+        id msgMgr = [center performSelector:@selector(getService:) withObject:objc_getClass("CMessageMgr")];
+        SEL sel = NSSelectorFromString(@"GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:");
+        if (msgMgr && [msgMgr respondsToSelector:sel]) {
+            NSMethodSignature *sig = [msgMgr methodSignatureForSelector:sel];
+            const char *retType = sig ? sig.methodReturnType : NULL;
+            // 8.0.75/8.0.81 实测该 selector 的签名必须逐项校验：返回类型不是对象或参数数目不对时绝不调用，
+            // 否则 NSInvocation getReturnValue 会越界写入栈内存（表现为 SIGSEGV addr 为垃圾值）。
+            if (sig && sig.numberOfArguments == 7 && retType && retType[0] == '@' && sig.methodReturnLength <= (NSUInteger)sizeof(id)) {
+                NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
                 inv.selector = sel;
                 NSString *s = session;
-                unsigned int fromID = 0;
-                unsigned int fromTime = 0;
-                unsigned int lim = (unsigned int)limit;
+                unsigned long long fromID = 0;
+                unsigned long long fromTime = 0;
+                unsigned long long lim = (unsigned long long)limit;
+                unsigned int leftCount = 0;
                 [inv setArgument:&s atIndex:2];
                 [inv setArgument:&fromID atIndex:3];
                 [inv setArgument:&fromTime atIndex:4];
                 [inv setArgument:&lim atIndex:5];
                 [inv setArgument:&leftCount atIndex:6];
                 [inv invokeWithTarget:msgMgr];
-                __unsafe_unretained id result = nil;
+                id result = nil;
                 [inv getReturnValue:&result];
-                wraps = [result isKindOfClass:[NSArray class]] ? result : nil;
+                NSArray *wraps = [result isKindOfClass:[NSArray class]] ? (NSArray *)result : nil;
+                WADiagLog(@"补拉历史: %@ 返回 %ld 条 (sig=%s)", session, (long)wraps.count, sig.methodReturnType ?: "?");
                 for (id wrap in wraps) {
                     WAMessage *m = [self messageFromWrap:wrap session:session];
-                    if (m) {
-                        NSInteger before = self.seenKeys.count;
+                    if (!m) continue;
+                    NSString *key = [self keyForMessage:m];
+                    BOOL exists = NO;
+                    @synchronized (self) { exists = [self.seenKeys containsObject:key]; }
+                    if (!exists) {
                         [self appendMessage:m];
-                        if (self.seenKeys.count > before) added++;
+                        added++;
                     }
                 }
+            } else {
+                WADiagLog(@"补拉历史跳过: %@ 签名不匹配 (args=%lu ret=%s len=%lu)", session,
+                          (unsigned long)(sig ? sig.numberOfArguments : 0), retType ?: "nil",
+                          (unsigned long)(sig ? sig.methodReturnLength : 0));
             }
-        } @catch (NSException *e) {
-            WA_LOG(@"补拉本机历史失败(已降级到插件缓存): %@", e.reason);
         }
-        WA_LOG(@"会话 %@ 补拉历史 %ld 条", session, (long)added);
-        if (completion) completion(added);
-    });
+    } @catch (NSException *e) {
+        WADiagLog(@"补拉历史异常(已降级到插件缓存): %@", e.reason);
+    }
+    WA_LOG(@"会话 %@ 补拉历史 %ld 条", session, (long)added);
+    if (completion) completion(added);
 }
 
 - (WAMessage *)messageFromWrap:(id)wrap session:(NSString *)session {

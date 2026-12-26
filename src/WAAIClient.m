@@ -215,9 +215,12 @@
     WAConfig *cfg = WAConfig.shared;
     NSInteger limit = MAX(4, cfg.historyMaxMessages);
     NSArray<WAMessage *> *hist = [WAHistory.shared recentMessagesForSession:session limit:limit];
+    WADiagLog(@"chatForSession: %@ 缓存历史=%lu 条", session, (unsigned long)hist.count);
     // 新会话/缓存很少时先从微信本机补拉历史，让 AI 有上下文，像真人一样接话
     if (cfg.loadHistoryFromWeChat && hist.count < 3) {
+        WADiagLog(@"chatForSession: %@ 补拉微信本机历史…", session);
         [WAHistory.shared loadFromWeChatForSession:session limit:cfg.loadHistoryCount completion:^(NSInteger added) {
+            WADiagLog(@"chatForSession: %@ 补拉完成 added=%ld", session, (long)added);
             [self buildChatRequestForSession:session trigger:trigger completion:completion];
         }];
         return;
@@ -231,6 +234,7 @@
     WAConfig *cfg = WAConfig.shared;
     NSInteger limit = MAX(4, cfg.historyMaxMessages);
     NSMutableArray *messages = [self messagesForSession:session limit:limit];
+    WADiagLog(@"buildChatRequest: %@ 上下文=%lu 条", session, (unsigned long)messages.count);
     // 确保触发消息一定在末尾（历史缓冲可能尚未落盘该条）
     if (trigger && trigger.text.length) {
         NSString *last = [messages.lastObject isKindOfClass:[NSDictionary class]] ? WAStringOrEmpty(messages.lastObject[@"content"]) : @"";
@@ -250,6 +254,7 @@
     if ([session containsString:@"@chatroom"]) {
         sys = [sys stringByAppendingString:@"\n当前为微信群聊，历史内容中的「昵称: 内容」表示对应成员发言，请结合多位成员的历史对话理解语境，用我的口吻接话。"];
     }
+    WADiagLog(@"buildChatRequest: %@ 系统提示词+拟人块=%lu 字", session, (unsigned long)sys.length);
     NSMutableArray *payload = [NSMutableArray arrayWithObject:@{@"role": @"system", @"content": sys}];
     [payload addObjectsFromArray:messages];
     WA_LOG(@"会话 %@ 发送 %lu 条上下文", session, (unsigned long)(payload.count - 1));

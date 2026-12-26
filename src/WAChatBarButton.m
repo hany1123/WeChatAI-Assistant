@@ -6,6 +6,7 @@
 #import "WAChatBarButton.h"
 #import "WAConfig.h"
 #import "WAPrefix.h"
+#import "WASheetUI.h"
 #import <UIKit/UIKit.h>
 
 static const NSInteger kWAChatAIBtnTag = 0x57414901;
@@ -131,8 +132,11 @@ static IMP gOrigChatViewDidLayout = NULL;
             [btn.widthAnchor constraintGreaterThanOrEqualToConstant:38],
         ]];
     }
-    btn.hidden = (session.length == 0);
-    BOOL on = session.length ? [[WAConfig shared] isSessionAllowed:session] : NO;
+    // 总开关关闭时隐藏聊天页 AI 按钮，并禁止点击
+    BOOL masterOn = WAConfig.shared.enabled;
+    btn.hidden = (session.length == 0) || !masterOn;
+    btn.userInteractionEnabled = masterOn;
+    BOOL on = (session.length && masterOn) ? [[WAConfig shared] isSessionAllowed:session] : NO;
     [self applyStyle:btn on:on];
     if (btn.superview == view && view.subviews.lastObject != btn) {
         [view bringSubviewToFront:btn];
@@ -143,6 +147,19 @@ static IMP gOrigChatViewDidLayout = NULL;
     NSString *session = [self sessionForController:vc];
     if (!session.length) return;
     WAConfig *cfg = WAConfig.shared;
+    if (!cfg.enabled) {
+        WADiagLog(@"聊天页 AI 按钮点击被拦截: 插件总开关已关闭 session=%@", session);
+        if ([vc isKindOfClass:[UIViewController class]]) {
+            UIViewController *c = (UIViewController *)vc;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                WASheetAction *ok = [[WASheetAction alloc] initWithTitle:@"好" primary:YES handler:nil];
+                [WASheetUI presentFrom:c title:@"AI 助手已停用"
+                               message:@"总开关当前是关闭状态。请先到设置页打开「启用 AI 助手」，再开启某个会话的自动回复。"
+                             textValue:nil secure:NO placeholder:nil actions:@[ok]];
+            });
+        }
+        return;
+    }
     BOOL now = ![cfg isSessionAllowed:session];
     [cfg setSessionEnabled:session enabled:now];
     UIButton *btn = nil;

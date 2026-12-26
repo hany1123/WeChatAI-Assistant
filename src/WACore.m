@@ -11,6 +11,8 @@
 #include <fcntl.h>
 #include <string.h>
 #include <stdio.h>
+#include <execinfo.h>
+#include <dlfcn.h>
 
 // ---- 崩溃取证：把未捕获异常 / 致命信号写入 diag.txt，便于真机定位闪退 ----
 static int gWACrashFD = -1;
@@ -33,6 +35,26 @@ static void WASigHandler(int sig, siginfo_t *info, void *ucontext) {
     if (n > 0 && gWACrashFD >= 0) {
         ssize_t r = write(gWACrashFD, buf, (size_t)n);
         (void)r;
+    }
+    // 追加调用栈（模块+偏移），便于从崩溃现场的偏移反查具体代码行
+    void *frames[32];
+    int nf = backtrace(frames, 32);
+    for (int i = 0; i < nf; i++) {
+        char line[240];
+        Dl_info di;
+        int m = 0;
+        if (dladdr(frames[i], &di) && di.dli_fname) {
+            const char *base = strrchr(di.dli_fname, '/');
+            base = base ? base + 1 : di.dli_fname;
+            unsigned long off = (unsigned long)((char *)frames[i] - (char *)di.dli_fbase);
+            m = snprintf(line, sizeof(line), "  #%d %s+0x%lx\n", i, base, off);
+        } else {
+            m = snprintf(line, sizeof(line), "  #%d %p\n", i, frames[i]);
+        }
+        if (m > 0 && gWACrashFD >= 0) {
+            ssize_t r = write(gWACrashFD, line, (size_t)m);
+            (void)r;
+        }
     }
     signal(sig, SIG_DFL);
     raise(sig);
@@ -728,9 +750,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.8.0", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.8.0");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.8.0");
+            (mgr, regSel, @"WeChat AI 助手", @"1.8.1", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.8.1");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.8.1");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -751,7 +773,7 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.8.0（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.8.1（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
         WAInstallCrashLogger();
         WADiagLog(@"崩溃取证已启用: diag=%@", WADiagFilePath());
