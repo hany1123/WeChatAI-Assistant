@@ -7,16 +7,17 @@ assert files, 'no source files'
 
 bad = ['jailbreak', 'JailBreak', 'Cydia', 'Substrate', '%hook', 'MSHook', 'HBLog']
 needles = ['AsyncOnAddMsg:MsgWrap:', 'AddMsg:MsgWrap:', 'GetMsgByCreateTime:FromID:FromCreateTime:Limit:LeftCount:',
-           'ChatRoomInfoViewController', 'ContactInfoViewController', 'WCPluginsMgr',
+           'ChatRoomInfoViewController', 'WeixinContactInfoAssist', 'WCPluginsMgr',
            'registerControllerWithTitle:version:controller:',
-           'switchCellForSel:target:title:on:', 'reloadTableData', 'm_tableViewInfo',
-           'addDonotdisturbSection', 'addMessageToolBarSection', 'WCTableViewManager', 'getSectionAt:',
+           'switchCellForSel:target:title:on:', 'reloadProfileTableData', 'm_tableViewInfo',
+           'WCTableViewSectionManager', 'sectionInfoDefaut', 'WCTableViewCellManager',
+           'getAllSections', 'waToggleAIAssistant:', 'm_chatRoomContact',
            'UISheetPresentationController', 'UIBlurEffectStyleSystemThickMaterial',
            'UIAccessibilityIsReduceMotionEnabled', 'UIViewPropertyAnimator', 'UIFontMetrics',
            'chat/completions', 'constructor', 'WADiagLog', 'whitelistMode',
            'AI 助手', 'API Key', '人设', '聊天总结', '测试 API 连通性', '启用 AI 助手',
-           '仅指定白名单会话', '查看诊断日志', '测试 AI 接口连通性',
-           'WCTableViewSectionInfo', 'WAFriendVault', 'rebuildMainSessions',
+           '仅指定白名单会话', '查看诊断日志',
+           'WAFriendVault', 'rebuildMainSessions',
            'updateMainSessionList', 'TopSessionByName:', '聊天详情注入结果',
            '密友与隐藏会话', '启用会话隐藏', '隐藏当前聊天', '恢复全部隐藏会话']
 
