@@ -240,6 +240,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
             [self row:@"temperature" type:@"val" title:@"温度"],
             [self row:@"maxTokens" type:@"val" title:@"最大 Token"],
             [self row:@"timeout" type:@"val" title:@"请求超时"],
+            [self row:@"visionEnabled" type:@"sw" title:@"图片识图（图片消息发给多模态模型）"],
             [self row:@"testAPI" type:@"val" title:@"测试 API 连通性"]
         ],
         @[
@@ -330,6 +331,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     if ([k isEqualToString:@"memoryEnabled"]) return c.memoryEnabled;
     if ([k isEqualToString:@"styleMimicEnabled"]) return c.styleMimicEnabled;
     if ([k isEqualToString:@"multiBubbleEnabled"]) return c.multiBubbleEnabled;
+    if ([k isEqualToString:@"visionEnabled"]) return c.visionEnabled;
     if ([k isEqualToString:@"proactiveEnabled"]) return c.proactiveEnabled;
     if ([k isEqualToString:@"loadHistory"]) return c.loadHistoryFromWeChat;
     if ([k isEqualToString:@"summaryEnabled"]) return c.summaryEnabled;
@@ -348,6 +350,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     else if ([k isEqualToString:@"memoryEnabled"]) c.memoryEnabled = v;
     else if ([k isEqualToString:@"styleMimicEnabled"]) c.styleMimicEnabled = v;
     else if ([k isEqualToString:@"multiBubbleEnabled"]) c.multiBubbleEnabled = v;
+    else if ([k isEqualToString:@"visionEnabled"]) c.visionEnabled = v;
     else if ([k isEqualToString:@"proactiveEnabled"]) c.proactiveEnabled = v;
     else if ([k isEqualToString:@"loadHistory"]) c.loadHistoryFromWeChat = v;
     else if ([k isEqualToString:@"summaryEnabled"]) c.summaryEnabled = v;

@@ -3,7 +3,49 @@
 #import "WAHistory.h"
 #import "WAMemory.h"
 
+static NSString *WAMimeTypeForImagePath(NSString *path) {
+    NSString *ext = path.pathExtension.lowercaseString ?: @"";
+    if ([ext isEqualToString:@"png"]) return @"image/png";
+    if ([ext isEqualToString:@"gif"]) return @"image/gif";
+    if ([ext isEqualToString:@"webp"]) return @"image/webp";
+    return @"image/jpeg";
+}
+
 @implementation WAAIClient
+
+// 把本地图片转成 data URI（过大或非常规格式时压缩/转 JPEG，避免请求体过大或模型不认 HEIC）
+- (NSString *)imageDataURIForPath:(NSString *)path {
+    if (!path.length) return nil;
+    NSData *raw = [NSData dataWithContentsOfFile:path];
+    if (!raw.length) return nil;
+    UIImage *img = [UIImage imageWithData:raw];
+    if (!img) return nil;
+    NSString *ext = path.pathExtension.lowercaseString ?: @"";
+    BOOL standard = ([ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"] ||
+                     [ext isEqualToString:@"png"] || [ext isEqualToString:@"webp"]);
+    NSData *out = nil;
+    NSString *mime = nil;
+    CGSize sz = img.size;
+    CGFloat maxDim = MAX(sz.width, sz.height);
+    if (standard && raw.length <= 1200 * 1024 && maxDim <= 1600) {
+        out = raw;
+        mime = WAMimeTypeForImagePath(path);
+    } else {
+        CGFloat scale = (maxDim > 1280.0 && maxDim > 0) ? 1280.0 / maxDim : 1.0;
+        CGSize target = CGSizeMake(MAX(1.0, floor(sz.width * scale)), MAX(1.0, floor(sz.height * scale)));
+        UIGraphicsBeginImageContextWithOptions(target, NO, 1.0);
+        [img drawInRect:CGRectMake(0, 0, target.width, target.height)];
+        UIImage *scaled = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+        out = UIImageJPEGRepresentation(scaled ?: img, 0.78);
+        if (out.length > 2 * 1024 * 1024) out = UIImageJPEGRepresentation(scaled ?: img, 0.55);
+        mime = @"image/jpeg";
+    }
+    if (!out.length) return nil;
+    WADiagLog(@"图片编码: %@ -> %@ %luKB", path.lastPathComponent, mime, (unsigned long)(out.length / 1024));
+    return [NSString stringWithFormat:@"data:%@;base64,%@", mime, [out base64EncodedStringWithOptions:0]];
+}
+
 
 + (instancetype)shared {
     static WAAIClient *inst = nil;
@@ -248,14 +290,49 @@
     NSInteger limit = MAX(4, cfg.historyMaxMessages);
     NSMutableArray *messages = [self messagesForSession:session limit:limit];
     WADiagLog(@"buildChatRequest: %@ 上下文=%lu 条", session, (unsigned long)messages.count);
-    // 确保触发消息一定在末尾（历史缓冲可能尚未落盘该条）
+    // 确保触发消息一定在末尾（历史缓冲可能尚未落盘该条）；图片消息若拿到本地文件则附带原图给多模态模型
+    BOOL isImageTrigger = trigger && trigger.messageType == 3;
+    NSString *dataURI = nil;
+    if (isImageTrigger && cfg.visionEnabled && trigger.imagePath.length) {
+        dataURI = [self imageDataURIForPath:trigger.imagePath];
+        if (!dataURI.length) WADiagLog(@"图片触发: 读取/编码失败 path=%@", trigger.imagePath.lastPathComponent);
+    }
     if (trigger && trigger.text.length) {
-        NSString *last = [messages.lastObject isKindOfClass:[NSDictionary class]] ? WAStringOrEmpty(messages.lastObject[@"content"]) : @"";
-        NSString *expected = trigger.isSelf ? trigger.text :
-            ([session containsString:@"@chatroom"] && trigger.senderName.length ?
-                [NSString stringWithFormat:@"%@: %@", trigger.senderName, trigger.text] : trigger.text);
-        if (![last isEqualToString:expected]) {
-            [messages addObject:@{@"role": trigger.isSelf ? @"assistant" : @"user", @"content": expected}];
+        NSString *placeholder = trigger.isSelf ? @"[我发了一张图片]" : @"[对方发来一张图片]";
+        NSString *expected = nil;
+        if (isImageTrigger) {
+            expected = placeholder;
+        } else if (trigger.isSelf) {
+            expected = trigger.text;
+        } else if ([session containsString:@"@chatroom"] && trigger.senderName.length) {
+            expected = [NSString stringWithFormat:@"%@: %@", trigger.senderName, trigger.text];
+        } else {
+            expected = trigger.text;
+        }
+        id content = expected;
+        if (isImageTrigger && dataURI.length && !trigger.isSelf) {
+            NSString *cap = expected;
+            if ([session containsString:@"@chatroom"] && trigger.senderName.length) {
+                cap = [NSString stringWithFormat:@"%@: %@", trigger.senderName, placeholder];
+            }
+            content = @[
+                @{@"type": @"text", @"text": cap},
+                @{@"type": @"image_url", @"image_url": @{@"url": dataURI}}
+            ];
+            WADiagLog(@"图片触发: 已附带图片给模型 (%lu KB 原始文件)", (unsigned long)(dataURI.length / 1365));
+        }
+        NSString *role = trigger.isSelf ? @"assistant" : @"user";
+        NSDictionary *lastObj = [messages.lastObject isKindOfClass:[NSDictionary class]] ? messages.lastObject : nil;
+        BOOL lastIsSame = lastObj && [lastObj[@"role"] isEqualToString:role] &&
+                          [lastObj[@"content"] isKindOfClass:[NSString class]] &&
+                          [lastObj[@"content"] isEqualToString:expected];
+        if (lastIsSame) {
+            if (content != expected) {
+                [messages removeLastObject];
+                [messages addObject:@{@"role": role, @"content": content}];
+            }
+        } else {
+            [messages addObject:@{@"role": role, @"content": content}];
         }
         // 去掉开头的 assistant 消息，避免部分接口要求首条非 system 为 user
         while (messages.count > 1 && [messages.firstObject[@"role"] isEqualToString:@"assistant"]) {
@@ -267,10 +344,14 @@
     if ([session containsString:@"@chatroom"]) {
         sys = [sys stringByAppendingString:@"\n当前为微信群聊，历史内容中的「昵称: 内容」表示对应成员发言，请结合多位成员的历史对话理解语境，用我的口吻接话。"];
     }
-    WADiagLog(@"buildChatRequest: %@ 系统提示词+拟人块=%lu 字", session, (unsigned long)sys.length);
-    if ([trigger.text isEqualToString:@"[图片]"]) {
-        sys = [sys stringByAppendingString:@"\n\n【提示】对方刚发来一张图片，你此刻看不到图片内容。请像真人一样自然接一句（比如让对方说说图里是什么、或者直接接话），不要编造图片内容，也不要提 AI 或“无法识别图片”。"];
+    if (isImageTrigger) {
+        if (dataURI.length) {
+            sys = [sys stringByAppendingString:@"\n\n【提示】对方刚发来一张图片，图片已附在最后一条消息里。请直接看图理解内容，像真人一样自然回应（可以吐槽、评价、接话或按图里的内容回答），不要只说“收到图片”，不要提 AI。"];
+        } else {
+            sys = [sys stringByAppendingString:@"\n\n【提示】对方刚发来一张图片，但你此刻看不到图片内容。请像真人一样自然接一句（比如让对方说说图里是什么、或者直接接话），不要编造图片内容，也不要提 AI 或“无法识别图片”。"];
+        }
     }
+    WADiagLog(@"buildChatRequest: %@ 系统提示词+拟人块=%lu 字 图片=%@", session, (unsigned long)sys.length, dataURI.length ? @"已附带" : @"无");
     NSMutableArray *payload = [NSMutableArray arrayWithObject:@{@"role": @"system", @"content": sys}];
     [payload addObjectsFromArray:messages];
     WA_LOG(@"会话 %@ 发送 %lu 条上下文", session, (unsigned long)(payload.count - 1));

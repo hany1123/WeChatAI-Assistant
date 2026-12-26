@@ -107,6 +107,7 @@ static NSString * const kWADefaultSummaryPrompt =
     self.temperature = 0.7;
     self.maxTokens = 512;
     self.timeout = 45;
+    self.visionEnabled = YES;
 
     self.historyMaxMessages = 30;
     self.loadHistoryFromWeChat = YES;
@@ -172,7 +173,8 @@ static NSString * const kWADefaultSummaryPrompt =
             @"model": self.model,
             @"temperature": @(self.temperature),
             @"maxTokens": @(self.maxTokens),
-            @"timeout": @(self.timeout)
+            @"timeout": @(self.timeout),
+            @"vision": @(self.visionEnabled)
         },
         @"history": @{
             @"maxMessages": @(self.historyMaxMessages),
@@ -243,6 +245,7 @@ static NSString * const kWADefaultSummaryPrompt =
         if (api[@"temperature"]) self.temperature = [api[@"temperature"] doubleValue];
         if (api[@"maxTokens"]) self.maxTokens = [api[@"maxTokens"] integerValue];
         if (api[@"timeout"]) self.timeout = [api[@"timeout"] doubleValue];
+        if (api[@"vision"]) self.visionEnabled = [api[@"vision"] boolValue];
     }
     NSDictionary *hist = root[@"history"];
     if ([hist isKindOfClass:[NSDictionary class]]) {

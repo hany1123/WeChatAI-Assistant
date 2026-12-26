@@ -20,6 +20,7 @@
 @property (nonatomic, assign) double temperature;
 @property (nonatomic, assign) NSInteger maxTokens;
 @property (nonatomic, assign) NSTimeInterval timeout;
+@property (nonatomic, assign) BOOL visionEnabled;   // 图片消息附带原图给多模态模型（需模型支持视觉）
 
 @property (nonatomic, assign) NSInteger historyMaxMessages;
 @property (nonatomic, assign) BOOL loadHistoryFromWeChat;

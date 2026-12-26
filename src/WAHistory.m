@@ -13,7 +13,8 @@
         @"timestamp": @(self.timestamp),
         @"svrID": @(self.svrID),
         @"localID": @(self.localID),
-        @"messageType": @(self.messageType)
+        @"messageType": @(self.messageType),
+        @"imagePath": self.imagePath ?: @""
     };
 }
 + (instancetype)fromDict:(NSDictionary *)d {
@@ -29,6 +30,8 @@
     m.svrID = [d[@"svrID"] longLongValue];
     m.localID = [d[@"localID"] unsignedIntValue];
     m.messageType = [d[@"messageType"] unsignedIntValue];
+    NSString *ip = d[@"imagePath"];
+    m.imagePath = [ip isKindOfClass:[NSString class]] ? ip : @"";
     return m;
 }
 @end
@@ -249,7 +252,56 @@
     m.text = text;
     m.isSelf = [from isEqualToString:selfId] || (to.length && ![to isEqualToString:selfId] && [from isEqualToString:session]);
     m.senderName = m.isSelf ? @"我" : [self displayNameForSender:sender];
+    if (type == 3) m.imagePath = [self imagePathFromWrap:wrap];
     return m;
+}
+
+// 从 CMessageWrap 解析图片本地路径：优先 MMImgDataItem_Message（hdImagePath / imagePath），
+// 其次宿主 CMessageWrap 的 getHDThumbImagePath / getThumbImagePath / msgFilePath。
+- (NSString *)imagePathFromWrap:(id)wrap {
+    if (!wrap) return nil;
+    NSMutableArray<NSString *> *cands = [NSMutableArray array];
+    @try {
+        Class itemCls = objc_getClass("MMImgDataItem_Message");
+        if (itemCls) {
+            SEL initSel = sel_registerName("initWithMsgWrap:");
+            if ([itemCls instancesRespondToSelector:initSel]) {
+                id item = ((id (*)(id, SEL, id))objc_msgSend)([(id)itemCls alloc], initSel, wrap);
+                if (item) {
+                    const char *names[] = {"hdImagePath", "imagePath", "videoThumbImagePath"};
+                    for (int i = 0; i < 3; i++) {
+                        SEL s = sel_registerName(names[i]);
+                        if ([item respondsToSelector:s]) {
+                            id v = ((id (*)(id, SEL))objc_msgSend)(item, s);
+                            if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) [cands addObject:(NSString *)v];
+                        }
+                    }
+                }
+            }
+        }
+    } @catch (NSException *e) {
+        WADiagLog(@"图片路径解析(MMImgDataItem_Message)异常: %@", e.reason);
+    }
+    const char *wrapSels[] = {"getHDThumbImagePath", "getThumbImagePath", "msgFilePath"};
+    for (int i = 0; i < 3; i++) {
+        @try {
+            SEL s = sel_registerName(wrapSels[i]);
+            if ([wrap respondsToSelector:s]) {
+                id v = ((id (*)(id, SEL))objc_msgSend)(wrap, s);
+                if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) [cands addObject:(NSString *)v];
+            }
+        } @catch (NSException *e) {}
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *p in cands) {
+        if (![p isKindOfClass:[NSString class]] || !p.length) continue;
+        if ([fm fileExistsAtPath:p]) {
+            NSDictionary *attr = [fm attributesOfItemAtPath:p error:nil];
+            if ([[attr objectForKey:NSFileSize] longLongValue] > 100) return p;
+        }
+    }
+    if (cands.count) WADiagLog(@"图片文件不存在: %@", cands.firstObject);
+    return nil;
 }
 
 - (NSString *)selfWxid {
