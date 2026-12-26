@@ -406,12 +406,11 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     NSDictionary *row = self.sections[(NSUInteger)indexPath.section][(NSUInteger)indexPath.row];
     NSString *k = row[@"k"];
     NSString *type = row[@"type"];
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
     cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
-    UIListContentConfiguration *content = [UIListContentConfiguration cellConfiguration];
-    content.text = row[@"t"];
-    content.textProperties.font = [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
-    content.textProperties.color = [UIColor labelColor];
+    cell.textLabel.text = row[@"t"];
+    cell.textLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
+    cell.textLabel.textColor = [UIColor labelColor];
     if ([type isEqualToString:@"sw"]) {
         UISwitch *sw = [[UISwitch alloc] init];
         sw.on = [self switchValueForKey:k];
@@ -423,15 +422,23 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
         cell.accessoryType = UITableViewCellAccessoryNone;
     } else {
         NSString *v = [self valueForRow:row];
-        content.secondaryText = v.length ? v : nil;
-        content.secondaryTextProperties.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
-        content.secondaryTextProperties.color = [UIColor secondaryLabelColor];
-        if ([v isEqualToString:@"点击测试"] || [v isEqualToString:@"测试"]) {
-            content.secondaryTextProperties.color = [UIColor systemBlueColor];
+        BOOL accent = ([v isEqualToString:@"点击测试"] || [v isEqualToString:@"测试"]);
+        if (@available(iOS 14.0, *)) {
+            UIListContentConfiguration *content = [UIListContentConfiguration cellConfiguration];
+            content.text = row[@"t"];
+            content.textProperties.font = [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
+            content.textProperties.color = [UIColor labelColor];
+            content.secondaryText = v.length ? v : nil;
+            content.secondaryTextProperties.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
+            content.secondaryTextProperties.color = accent ? [UIColor systemBlueColor] : [UIColor secondaryLabelColor];
+            [cell setContentConfiguration:content];
+        } else {
+            cell.detailTextLabel.text = v.length ? v : nil;
+            cell.detailTextLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
+            cell.detailTextLabel.textColor = accent ? [UIColor systemBlueColor] : [UIColor secondaryLabelColor];
         }
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     }
-    [cell setContentConfiguration:content];
     return cell;
 }
 
@@ -442,6 +449,10 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 
 - (void)editTextTitle:(NSString *)title initial:(NSString *)initial placeholder:(NSString *)ph secure:(BOOL)secure save:(void (^)(NSString *))save {
     [self editTextTitle:title message:nil initial:initial placeholder:ph secure:secure save:save];
+}
+
+- (void)editTextTitle:(NSString *)title message:(NSString *)message initial:(NSString *)initial placeholder:(NSString *)ph save:(void (^)(NSString *))save {
+    [self editTextTitle:title message:message initial:initial placeholder:ph secure:NO save:save];
 }
 
 - (void)editTextTitle:(NSString *)title message:(NSString *)message initial:(NSString *)initial placeholder:(NSString *)ph secure:(BOOL)secure save:(void (^)(NSString *))save {
@@ -747,16 +758,25 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     WAPersona *p = indexPath.section == 0 ? self.presets[(NSUInteger)indexPath.row] : self.customList[(NSUInteger)indexPath.row];
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
-    UIListContentConfiguration *content = [UIListContentConfiguration subtitleCellConfiguration];
-    content.text = p.name;
-    content.textProperties.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-    content.secondaryText = p.summary.length ? p.summary : @"";
-    content.secondaryTextProperties.numberOfLines = 2;
-    content.secondaryTextProperties.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
-    content.secondaryTextProperties.color = [UIColor secondaryLabelColor];
-    [cell setContentConfiguration:content];
+    if (@available(iOS 14.0, *)) {
+        UIListContentConfiguration *content = [UIListContentConfiguration subtitleCellConfiguration];
+        content.text = p.name;
+        content.textProperties.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        content.secondaryText = p.summary.length ? p.summary : @"";
+        content.secondaryTextProperties.numberOfLines = 2;
+        content.secondaryTextProperties.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
+        content.secondaryTextProperties.color = [UIColor secondaryLabelColor];
+        [cell setContentConfiguration:content];
+    } else {
+        cell.textLabel.text = p.name;
+        cell.textLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        cell.detailTextLabel.text = p.summary;
+        cell.detailTextLabel.numberOfLines = 2;
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
+        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    }
     cell.accessoryType = [p.pid isEqualToString:WAConfig.shared.currentPersonaId] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     return cell;
 }
