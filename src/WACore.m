@@ -189,32 +189,76 @@ static void WACollectViewControllers(UIViewController *vc, NSMutableSet *seen, N
     if (vc.presentedViewController) WACollectViewControllers(vc.presentedViewController, seen, out);
 }
 
+static NSString *gWALastChatSession = nil;
+
+void WARecordChatSession(NSString *session) {
+    if (![session isKindOfClass:[NSString class]] || !session.length || session.length > 128) return;
+    BOOL changed = ![gWALastChatSession isEqualToString:session];
+    gWALastChatSession = [session copy];
+    if (changed) {
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        [ud setObject:gWALastChatSession forKey:@"WeChatAI.lastChatSession"];
+        [ud synchronize];
+        WADiagLog(@"记住最近聊天会话: %@", gWALastChatSession);
+    }
+}
+
+static NSString *WACachedChatSession(void) {
+    if (!gWALastChatSession.length) {
+        gWALastChatSession = [[NSUserDefaults standardUserDefaults] stringForKey:@"WeChatAI.lastChatSession"];
+    }
+    return gWALastChatSession;
+}
+
 NSString *WAFindCurrentChatSession(void) {
     Class chatVC = objc_getClass("BaseMsgContentViewController");
-    if (!chatVC) return nil;
-    NSMutableArray<UIViewController *> *all = [NSMutableArray array];
-    NSMutableSet *seen = [NSMutableSet set];
-    for (UIWindow *w in UIApplication.sharedApplication.windows) {
-        WACollectViewControllers(w.rootViewController, seen, all);
-    }
-    UIViewController *found = nil;
-    for (UIViewController *vc in all) {
-        if ([vc isKindOfClass:chatVC]) { found = vc; break; }
-    }
-    if (!found) return nil;
-    @try {
-        if ([found respondsToSelector:@selector(GetChatName)]) {
-            NSString *name = ((id (*)(id, SEL))objc_msgSend)(found, @selector(GetChatName));
-            if (name.length) return name;
+    if (chatVC) {
+        NSMutableArray<UIViewController *> *all = [NSMutableArray array];
+        NSMutableSet *seen = [NSMutableSet set];
+        for (UIWindow *w in UIApplication.sharedApplication.windows) {
+            WACollectViewControllers(w.rootViewController, seen, all);
         }
-        id contact = [found valueForKey:@"m_contact"];
-        if (contact) {
-            NSString *uid = [contact valueForKey:@"m_nsUsrName"];
-            if (uid.length) return uid;
+        UIViewController *found = nil;
+        for (UIViewController *vc in all) {
+            if ([vc isKindOfClass:chatVC]) { found = vc; break; }
         }
-        NSString *cn = [found valueForKey:@"m_nsChatName"];
-        if (cn.length) return cn;
-    } @catch (NSException *e) {}
+        if (found) {
+            @try {
+                NSString *live = nil;
+                if ([found respondsToSelector:@selector(GetChatName)]) {
+                    NSString *name = ((id (*)(id, SEL))objc_msgSend)(found, @selector(GetChatName));
+                    if (name.length) live = name;
+                }
+                if (!live.length) {
+                    id contact = nil;
+                    @try { contact = [found valueForKey:@"m_contact"]; } @catch (NSException *e) {}
+                    if (contact) {
+                        NSString *uid = [contact valueForKey:@"m_nsUsrName"];
+                        if (uid.length) live = uid;
+                    }
+                }
+                if (!live.length) {
+                    NSString *cn = [found valueForKey:@"m_nsChatName"];
+                    if (cn.length) live = cn;
+                }
+                if (live.length) {
+                    WARecordChatSession(live);
+                    return live;
+                }
+            } @catch (NSException *e) {}
+        }
+    }
+    // 回退：设置页以模态/全屏打开时，聊天页控制器可能已经不在窗口层级里（或被盖住），
+    // 使用最近一次进入过的聊天会话，保证「将当前聊天设为密友 / 隐藏当前聊天 / 记忆 / 风格画像」等仍然可用。
+    NSString *cached = WACachedChatSession();
+    if (cached.length) {
+        static NSString *gLastFallbackLogged = nil;
+        if (![gLastFallbackLogged isEqualToString:cached]) {
+            gLastFallbackLogged = [cached copy];
+            WADiagLog(@"当前聊天探测: 实时未找到聊天页，回退最近聊天会话 %@", cached);
+        }
+        return cached;
+    }
     return nil;
 }
 
@@ -832,9 +876,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.9.0", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.9.0");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.9.0");
+            (mgr, regSel, @"WeChat AI 助手", @"1.9.1", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.9.1");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.9.1");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -855,7 +899,7 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.9.0（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.9.1（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
         WAInstallCrashLogger();
         WADiagLog(@"崩溃取证已启用: diag=%@", WADiagFilePath());

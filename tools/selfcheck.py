@@ -23,7 +23,7 @@ needles = ['AsyncOnAddMsg:MsgWrap:', 'AddMsg:MsgWrap:',            'ChatRoomInfo
            '内置回复人设', '文件传输助手测试', 'WAMemory', 'FormTextMsg:withText:',
            '主动发起话题', 'triggerProactiveForSession:', 'completeWithSystemPrompt:', '补拉本机历史已禁用', '模型返回内容为空',
            '多条气泡', '风格学习完成', 'realImagePathFromWrap:', 'realVideoPathFromWrap:', '尚未落盘', '缩略图数据无法解码',
-           'anthropic-version', '刚写入磁盘', '图片解码失败', '多模态路由: Anthropic', '折叠重复的旧回复', '绝对不要复读自己之前说过的话或句式', '不要只做看图描述', '推断对方发这张图的目的', '推断对方发这段视频的目的', '最后提醒·按这个执行', '严禁这些 AI 腔', '微信聊天口吻', '回复长度治理', '你最近已经说过的原话', '严禁假装发图/发文件', 'shortenReply:', 'isEmojiSequence:']
+           'anthropic-version', '刚写入磁盘', '图片解码失败', '多模态路由: Anthropic', '折叠重复的旧回复', '绝对不要复读自己之前说过的话或句式', '不要只做看图描述', '推断对方发这张图的目的', '推断对方发这段视频的目的', '最后提醒·按这个执行', '严禁这些 AI 腔', '微信聊天口吻', '回复长度治理', '你最近已经说过的原话', '严禁假装发图/发文件', 'shortenReply:', 'isEmojiSequence:', 'MainSessionMgr', 'MMNewSessionMgr', 'favoriteTopTarget', '记住最近聊天会话', '当前聊天探测', 'WeChatAI.lastChatSession', '还没有进入过聊天', '密友·会话数组', '密友·置顶会话', '密友·已请求刷新会话列表']
 
 all_text = ''
 problems = []

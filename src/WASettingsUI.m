@@ -558,13 +558,13 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
         return;
     }
     if ([k isEqualToString:@"styleProfile"]) {
-        if (!cur.length) { [self alertTitle:@"提示" message:@"当前不在聊天页面"]; return; }
+        if (!cur.length) { [self alertTitle:@"提示" message:@"还没有进入过聊天：请先点开任意聊天窗口，再回来操作（插件会记住最近打开的聊天）"]; return; }
         NSString *style = [[WAMemory shared] styleForSession:cur];
         [self editTextTitle:@"我的说话风格画像" message:@"由你本人在该会话中真实发送的消息学习得到，可手动修改" initial:style placeholder:@"尚未学习，点下方“学习我的说话风格”" secure:NO save:^(NSString *t){ [[WAMemory shared] setStyle:t forSession:cur]; }];
         return;
     }
     if ([k isEqualToString:@"learnStyle"]) {
-        if (!cur.length) { [self alertTitle:@"提示" message:@"当前不在聊天页面"]; return; }
+        if (!cur.length) { [self alertTitle:@"提示" message:@"还没有进入过聊天：请先点开任意聊天窗口，再回来操作（插件会记住最近打开的聊天）"]; return; }
         void (^doLearn)(void) = ^{
             [[WAMemory shared] learnStyleForSession:cur completion:^(NSString *style, NSInteger n) {
                 dispatch_async(dispatch_get_main_queue(), ^{
@@ -579,13 +579,13 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
         return;
     }
     if ([k isEqualToString:@"viewMemory"]) {
-        if (!cur.length) { [self alertTitle:@"提示" message:@"当前不在聊天页面"]; return; }
+        if (!cur.length) { [self alertTitle:@"提示" message:@"还没有进入过聊天：请先点开任意聊天窗口，再回来操作（插件会记住最近打开的聊天）"]; return; }
         NSString *mem = [[WAMemory shared] memoryForSession:cur];
         [self alertTitle:@"当前会话长期记忆" message:mem.length ? mem : @"暂无记忆（聊天 3 轮后自动生成）"];
         return;
     }
     if ([k isEqualToString:@"clearMemory"]) {
-        if (!cur.length) { [self alertTitle:@"提示" message:@"当前不在聊天页面"]; return; }
+        if (!cur.length) { [self alertTitle:@"提示" message:@"还没有进入过聊天：请先点开任意聊天窗口，再回来操作（插件会记住最近打开的聊天）"]; return; }
         [[WAMemory shared] clearForSession:cur];
         [self alertTitle:@"已清空" message:@"已清空当前会话的长期记忆与风格画像"];
         [self refresh];
@@ -594,7 +594,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     if ([k isEqualToString:@"proactiveIdleHours"]) { [self editTextTitle:@"多久没聊后主动发起（小时）" initial:[NSString stringWithFormat:@"%.0f", c.proactiveIdleHours] placeholder:@"8" secure:NO save:^(NSString *t){ c.proactiveIdleHours = MAX(1, [t doubleValue]); }]; return; }
     if ([k isEqualToString:@"proactiveDailyMax"]) { [self editTextTitle:@"每日最多主动次数" initial:[NSString stringWithFormat:@"%ld", (long)c.proactiveDailyMax] placeholder:@"1" secure:NO save:^(NSString *t){ c.proactiveDailyMax = (NSInteger)MAX(1, [t doubleValue]); }]; return; }
     if ([k isEqualToString:@"triggerProactive"]) {
-        if (!cur.length) { [self alertTitle:@"提示" message:@"当前不在聊天页面"]; return; }
+        if (!cur.length) { [self alertTitle:@"提示" message:@"还没有进入过聊天：请先点开任意聊天窗口，再回来操作（插件会记住最近打开的聊天）"]; return; }
         [[WACore shared] triggerProactiveForSession:cur];
         [self alertTitle:@"已触发" message:[NSString stringWithFormat:@"正在为当前聊天生成并发送一条主动消息…\n%@", cur]];
         return;
@@ -604,27 +604,27 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     if ([k isEqualToString:@"summaryCount"]) { [self editTextTitle:@"总结条数" initial:[NSString stringWithFormat:@"%ld", (long)c.summaryMessageCount] placeholder:@"50" secure:NO save:^(NSString *t){ c.summaryMessageCount = (NSInteger)MAX(5, [t doubleValue]); }]; return; }
     if ([k isEqualToString:@"summaryPrompt"]) { [self editTextTitle:@"总结提示词" message:@"群聊纪要的系统提示词" initial:c.summarySystemPrompt placeholder:@"你是群聊纪要助手…" save:^(NSString *t){ c.summarySystemPrompt = t; }]; return; }
     if ([k isEqualToString:@"addCurrent"]) {
-        if (!cur.length) { [self alertTitle:@"提示" message:@"当前不在聊天页面"]; return; }
+        if (!cur.length) { [self alertTitle:@"提示" message:@"还没有进入过聊天：请先点开任意聊天窗口，再回来操作（插件会记住最近打开的聊天）"]; return; }
         [c setSessionEnabled:cur enabled:YES];
         [self alertTitle:@"已启用" message:[NSString stringWithFormat:@"已开启：%@", cur]];
         [self refresh];
         return;
     }
     if ([k isEqualToString:@"importHistory"]) {
-        if (!cur.length) { [self alertTitle:@"提示" message:@"当前不在聊天页面"]; return; }
+        if (!cur.length) { [self alertTitle:@"提示" message:@"还没有进入过聊天：请先点开任意聊天窗口，再回来操作（插件会记住最近打开的聊天）"]; return; }
         NSArray<WAMessage *> *all = [WAHistory.shared recentMessagesForSession:cur limit:10000];
         NSArray<WAMessage *> *recent = [WAHistory.shared recentMessagesForSession:cur limit:c.historyMaxMessages];
         [self alertTitle:@"已记录的消息" message:[NSString stringWithFormat:@"当前会话插件已记录 %lu 条消息（每次回复会带最近 %lu 条作为上下文）。\n\n从插件运行起开始累计并持久保存，重启微信不丢失；更早的微信历史记录因宿主接口在 8.0.75 上会崩溃，暂不读取。", (unsigned long)all.count, (unsigned long)recent.count]];
         return;
     }
     if ([k isEqualToString:@"summarizeCurrent"]) {
-        if (!cur.length) { [self alertTitle:@"提示" message:@"当前不在聊天页面"]; return; }
+        if (!cur.length) { [self alertTitle:@"提示" message:@"还没有进入过聊天：请先点开任意聊天窗口，再回来操作（插件会记住最近打开的聊天）"]; return; }
         [[WACore shared] triggerSummaryForSession:cur count:c.summaryMessageCount];
         [self.navigationController dismissViewControllerAnimated:YES completion:nil];
         return;
     }
     if ([k isEqualToString:@"clearCurrent"]) {
-        if (!cur.length) { [self alertTitle:@"提示" message:@"当前不在聊天页面"]; return; }
+        if (!cur.length) { [self alertTitle:@"提示" message:@"还没有进入过聊天：请先点开任意聊天窗口，再回来操作（插件会记住最近打开的聊天）"]; return; }
         [WAHistory.shared clearSession:cur];
         [self alertTitle:@"已清空" message:@"已清空当前会话的插件缓存历史"];
         return;
@@ -658,27 +658,38 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
                 if (s.length) [arr addObject:s];
             }
             if (fav) c.vaultFavoriteSessions = arr; else c.vaultHiddenSessions = arr;
-            dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault refreshMainSessionList]; });
+            [c save];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (fav) [WAFriendVault applyFavoriteTop];
+                [WAFriendVault refreshMainSessionList];
+            });
         }];
         return;
     }
     if ([k isEqualToString:@"favCurrent"]) {
-        if (!cur.length) { [self alertTitle:@"提示" message:@"当前不在聊天页面"]; return; }
+        if (!cur.length) { [self alertTitle:@"提示" message:@"还没有进入过聊天：请先点开任意聊天窗口，再回来操作（插件会记住最近打开的聊天）"]; return; }
         BOOL fav = ![c isSessionFavorite:cur];
         [c setSessionFavorite:cur favorite:fav];
+        if (fav) {
+            if (!c.vaultTopEnabled) c.vaultTopEnabled = YES;
+            [c save];
+            dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault applyFavoriteTop]; });
+        } else {
+            [c save];
+        }
         [self refresh];
-        [self alertTitle:@"已更新" message:fav ? @"已将当前聊天加入密友" : @"已将当前聊天移出密友"];
+        [self alertTitle:@"已更新" message:[NSString stringWithFormat:@"%@：%@", fav ? @"已将当前聊天加入密友" : @"已将当前聊天移出密友", cur]];
         return;
     }
     if ([k isEqualToString:@"hideCurrent"]) {
-        if (!cur.length) { [self alertTitle:@"提示" message:@"当前不在聊天页面"]; return; }
+        if (!cur.length) { [self alertTitle:@"提示" message:@"还没有进入过聊天：请先点开任意聊天窗口，再回来操作（插件会记住最近打开的聊天）"]; return; }
         BOOL hide = ![c isSessionHidden:cur];
         [c setSessionHidden:cur hidden:hide];
         if (hide && !c.vaultHideEnabled) c.vaultHideEnabled = YES;
         [c save];
         dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault refreshMainSessionList]; });
         [self refresh];
-        [self alertTitle:@"已更新" message:hide ? @"已隐藏当前聊天（可在设置中恢复）" : @"已恢复当前聊天"];
+        [self alertTitle:@"已更新" message:[NSString stringWithFormat:@"%@：%@", hide ? @"已隐藏当前聊天（可在设置中恢复）" : @"已恢复当前聊天", cur]];
         return;
     }
     if ([k isEqualToString:@"restoreHidden"]) {

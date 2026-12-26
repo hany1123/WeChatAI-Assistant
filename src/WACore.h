@@ -14,3 +14,4 @@
 @end
 
 NSString *WAFindCurrentChatSession(void);
+void WARecordChatSession(NSString *session);

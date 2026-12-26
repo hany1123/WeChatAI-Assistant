@@ -5,6 +5,7 @@
 // 交互：关闭=灰色胶囊，开启=绿色胶囊；点击切换当前会话自动回复开关并写配置。
 #import "WAChatBarButton.h"
 #import "WAConfig.h"
+#import "WACore.h"
 #import "WAPrefix.h"
 #import "WASheetUI.h"
 #import <UIKit/UIKit.h>
@@ -102,6 +103,7 @@ static IMP gOrigChatViewDidLayout = NULL;
     UIView *view = c.view;
     if (!view) return;
     NSString *session = [self sessionForController:vc];
+    if (session.length) WARecordChatSession(session);
 
     UIButton *btn = (UIButton *)[view viewWithTag:kWAChatAIBtnTag];
     if (!btn) {
