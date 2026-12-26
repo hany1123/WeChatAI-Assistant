@@ -266,7 +266,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     cell.detailTextLabel.text = [self valueForIndexPath:indexPath];
     cell.detailTextLabel.font = [[UIFontMetrics defaultMetrics] scaledFontForFont:[UIFont systemFontOfSize:15 weight:UIFontWeightRegular]];
     cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
-    cell.detailTextLabel.textColor = UIAccessibilityIsDarkerTextEnabled() ? [UIColor labelColor] : [UIColor secondaryLabelColor];
+    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     cell.detailTextLabel.numberOfLines = 2;
     cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     return cell;
