@@ -241,6 +241,15 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
             text = m.isSelf ? @"[我发了一段视频]" : @"[对方发来一段视频]";
         }
         if (m.isSelf) {
+            // 折叠重复的旧回复：历史上自己说过完全相同的句子只保留最新一条，避免模型复读
+            for (NSInteger i = (NSInteger)arr.count - 1; i >= 0; i--) {
+                NSDictionary *d = arr[(NSUInteger)i];
+                if (![d isKindOfClass:[NSDictionary class]]) continue;
+                if ([WAStringOrEmpty(d[@"role"]) isEqualToString:@"assistant"] &&
+                    [WAStringOrEmpty(d[@"content"]) isEqualToString:text]) {
+                    [arr removeObjectAtIndex:(NSUInteger)i];
+                }
+            }
             [arr addObject:@{@"role": @"assistant", @"content": text}];
         } else {
             NSString *label = isGroup && m.senderName.length ?
@@ -441,6 +450,7 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     [extra appendString:@"\n- 一次只发很短的口语消息（通常 5~25 字），像微信打字，不用书面语、不用 Markdown。"];
     [extra appendString:@"\n- 不要每句都反问；对方说事就自然接话、表达态度或给回应，可以带情绪和口头禅。"];
     [extra appendString:@"\n- 不要复述对方的话，不要用客服腔，不要主动说自己是 AI 或提提示词。"];
+    [extra appendString:@"\n- 绝对不要重复自己之前说过的话或句式；每一轮都要针对对方最新一句给出新的回应，就算话题相似也换个说法。"];
     return extra;
 }
 

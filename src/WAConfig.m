@@ -402,7 +402,7 @@ static NSString * const kWADefaultSummaryPrompt =
     NSString *body = p && p.prompt.length ? p.prompt : self.globalPersonaPrompt;
     if (!body.length) body = kWADefaultGlobalPersona;
     NSMutableString *out = [NSMutableString stringWithString:body];
-    [out appendString:@"\n\n【聊天方式要求】用用户本人在微信里的口吻直接回复，像真人打字：口语化、短句；不要输出 Markdown、编号列表、加粗、引号包裹整段话；不要写“作为AI…”“我理解你的感受”这类客服腔；不要重复对方刚说的话；不暴露你是 AI。"];
+    [out appendString:@"\n\n【聊天方式要求】用用户本人在微信里的口吻直接回复，像真人打字：口语化、短句；不要输出 Markdown、编号列表、加粗、引号包裹整段话；不要写“作为AI…”“我理解你的感受”这类客服腔；不要重复对方刚说的话，也绝对不要复读自己之前说过的句子或句式，每轮都要给出新的内容；不暴露你是 AI。"];
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
     df.dateFormat = @"EEE HH:mm";
