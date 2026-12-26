@@ -389,21 +389,26 @@ NSString *WAFindCurrentChatSession(void) {
         [wrap setM_nsToUsr:session];
         WADiagLog(@"发送步骤: from=%@ to=%@ len=%lu", me, session, (unsigned long)text.length);
 
-        id center = [objc_getClass("MMServiceCenter") defaultCenter];
-        id sessionMgr = [center performSelector:@selector(getService:) withObject:objc_getClass("MMNewSessionMgr")];
+        id center = ((id (*)(id, SEL))objc_msgSend)(objc_getClass("MMServiceCenter"), sel_registerName("defaultCenter"));
         unsigned int ts = (unsigned int)time(NULL);
-        if (sessionMgr && [sessionMgr respondsToSelector:@selector(GenSendMsgTimeWithChatName:)]) {
-            id gen = ((id (*)(id, SEL, id))objc_msgSend)(sessionMgr, sel_registerName("GenSendMsgTimeWithChatName:"), session);
-            if ([gen isKindOfClass:[NSNumber class]]) ts = [gen unsignedIntValue];
-        } else if (sessionMgr && [sessionMgr respondsToSelector:@selector(GenSendMsgTime)]) {
-            id gen = [sessionMgr performSelector:@selector(GenSendMsgTime)];
-            if ([gen isKindOfClass:[NSNumber class]]) ts = [gen unsignedIntValue];
+        // 取证（8.0.81 FormTextMsg:withText: @0x2dfd5c）：GenSendMsgTimeWithChatName: 返回的是
+        // 原始 uint32 时间戳（x0 直接送入 setM_uiCreateTime:），不是 NSNumber/对象指针。
+        // v1.7.4 误按 id 调 isKindOfClass: 解引用时间戳 → SIGSEGV(闪退)。
+        Class newSessionCls = objc_getClass("MMNewSessionMgr");
+        if (center && newSessionCls) {
+            id sessionMgr = ((id (*)(id, SEL, id))objc_msgSend)(center, sel_registerName("getService:"), (id)newSessionCls);
+            if (sessionMgr && [sessionMgr respondsToSelector:@selector(GenSendMsgTimeWithChatName:)]) {
+                unsigned int gen = ((unsigned int (*)(id, SEL, id))objc_msgSend)(
+                    sessionMgr, sel_registerName("GenSendMsgTimeWithChatName:"), session);
+                if (gen > 1000000U) ts = gen;
+            }
         }
         [wrap setM_uiCreateTime:ts];
         [wrap setM_uiStatus:1];
         WADiagLog(@"发送步骤: 时间戳=%u，准备取 CMessageMgr", ts);
 
-        id msgMgr = [center performSelector:@selector(getService:) withObject:objc_getClass("CMessageMgr")];
+        Class cmCls = objc_getClass("CMessageMgr");
+        id msgMgr = (center && cmCls) ? ((id (*)(id, SEL, id))objc_msgSend)(center, sel_registerName("getService:"), (id)cmCls) : nil;
         if (!msgMgr) { WADiagLog(@"发送失败: CMessageMgr 服务获取失败"); WA_LOG(@"CMessageMgr 服务获取失败"); return; }
         if (![msgMgr respondsToSelector:@selector(AddMsg:MsgWrap:)]) {
             WADiagLog(@"发送失败: CMessageMgr 无 AddMsg:MsgWrap:"); return;
@@ -479,9 +484,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.7.4", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.7.4");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.7.4");
+            (mgr, regSel, @"WeChat AI 助手", @"1.7.5", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.7.5");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.7.5");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -502,7 +507,7 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.7.4（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.7.5（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
         WAInstallCrashLogger();
         WADiagLog(@"崩溃取证已启用: diag=%@", WADiagFilePath());
