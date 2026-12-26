@@ -5,6 +5,7 @@
 // 交互：关闭=灰色胶囊，开启=绿色胶囊；点击切换当前会话自动回复开关并写配置。
 #import "WAChatBarButton.h"
 #import "WAConfig.h"
+#import "WAChatSessionUI.h"
 #import "WACore.h"
 #import "WAPrefix.h"
 #import "WASheetUI.h"
@@ -21,6 +22,8 @@ static IMP gOrigChatViewDidLayout = NULL;
 + (void)applyStyle:(UIButton *)btn on:(BOOL)on;
 + (void)attachToController:(id)vc;
 + (void)toggleForController:(id)vc;
++ (void)presentPanelForController:(id)vc;
++ (void)refreshAppearanceForController:(id)vc;
 @end
 
 
@@ -47,7 +50,7 @@ static IMP gOrigChatViewDidLayout = NULL;
     id ref = objc_getAssociatedObject(btn, @selector(onTapAI:));
     UIViewController *vc = [ref isKindOfClass:[WAWeakVCRef class]] ? ((WAWeakVCRef *)ref).vc : nil;
     if (!vc) return;
-    @try { [WAChatBarButton toggleForController:vc]; }
+    @try { [WAChatBarButton presentPanelForController:vc]; }
     @catch (NSException *e) { WADiagLog(@"AI 按钮点击异常: %@", e.reason); }
 }
 @end
@@ -143,6 +146,47 @@ static IMP gOrigChatViewDidLayout = NULL;
     if (btn.superview == view && view.subviews.lastObject != btn) {
         [view bringSubviewToFront:btn];
     }
+}
+
++ (void)refreshAppearanceForController:(id)vc {
+    if (![vc isKindOfClass:[UIViewController class]]) return;
+    NSString *session = [self sessionForController:vc];
+    UIButton *btn = (UIButton *)[[(UIViewController *)vc view] viewWithTag:kWAChatAIBtnTag];
+    if (btn && session.length) [self applyStyle:btn on:[WAConfig.shared isSessionAllowed:session]];
+}
+
++ (void)presentPanelForController:(id)vc {
+    if (![vc isKindOfClass:[UIViewController class]]) return;
+    UIViewController *c = (UIViewController *)vc;
+    NSString *session = [self sessionForController:vc];
+    if (!session.length) return;
+    WAConfig *cfg = WAConfig.shared;
+    if (!cfg.enabled) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            WASheetAction *ok = [[WASheetAction alloc] initWithTitle:@"好" primary:YES handler:nil];
+            [WASheetUI presentFrom:c title:@"AI 助手已停用"
+                           message:@"总开关当前是关闭状态。请先到设置页打开「启用 AI 助手」，再为某个会话开启自动回复。"
+                         textValue:nil secure:NO placeholder:nil actions:@[ok]];
+        });
+        return;
+    }
+    WAChatSessionViewController *panel = [[WAChatSessionViewController alloc] initWithSession:session];
+    panel.onChange = ^{
+        @try { [WAChatBarButton refreshAppearanceForController:vc]; } @catch (NSException *e) {}
+    };
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:panel];
+    nav.modalPresentationStyle = UIModalPresentationPageSheet;
+    if (@available(iOS 15.0, *)) {
+        UISheetPresentationController *sheet = nav.sheetPresentationController;
+        if (sheet) {
+            sheet.detents = @[[UISheetPresentationControllerDetent largeDetent]];
+            sheet.prefersGrabberVisible = YES;
+            sheet.preferredCornerRadius = 20;
+        }
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [c presentViewController:nav animated:!UIAccessibilityIsReduceMotionEnabled() completion:nil];
+    });
 }
 
 + (void)toggleForController:(id)vc {

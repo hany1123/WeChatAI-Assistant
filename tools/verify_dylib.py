@@ -59,6 +59,10 @@ REQUIRED = [
     '密友·选择器打开'.encode('utf-16-le'),
     b'getContactList:contactType:', b'getContactDisplayName', b'getContactByName:', b'CContactMgr',
     b'WAFriendVaultViewController', b'WAContactPickerViewController',
+    b'WAChatSessionViewController', b'presentPanelForController:',
+    '当前聊天设置'.encode('utf-16-le'), '自动回复当前聊天'.encode('utf-16-le'),
+    '允许当前聊天自动回复'.encode('utf-16-le'), '已记录的消息条数'.encode('utf-16-le'),
+    '立即向当前聊天发起话题'.encode('utf-16-le'),
 ]
 
 def main(path):

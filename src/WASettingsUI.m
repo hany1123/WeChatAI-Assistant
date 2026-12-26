@@ -221,15 +221,17 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 }
 
 - (void)buildModel {
-    self.sectionTitles = @[@"模型与接口", @"自动回复", @"人设", @"记忆与拟人", @"主动聊天", @"上下文与总结", @"工具与会话", @"密友与隐藏会话"];
+    self.sectionTitles = @[@"模型与接口", @"自动回复", @"人设", @"记忆与拟人", @"主动聊天", @"上下文与总结", @"工具", @"密友与隐藏会话"];
     self.sectionFooters = @[
         @"支持 OpenAI 兼容接口（DeepSeek、中转站、自建服务等）。Key 仅保存在本机 WeChatAI/config.json。",
         @"自动回复默认关闭：先在聊天页右上角点 AI 按钮（或聊天详情开关）逐个会话开启。提示：在「文件传输助手」里开启后，你发给自己的消息也会被当作对方消息来测试。",
-        @"人设决定说话风格；配合「模仿我的说话风格」会更贴近你本人的口吻。",
+        @"人设决定说话风格；配合「模仿我的说话风格」会更贴近你本人的口吻。
+说话风格画像、学习风格、查看/清空当前会话记忆等只针对单个聊天的设置，请点聊天页右上角 AI 按钮进入「当前聊天设置」。",
         @"开启长期记忆后，AI 会记住对方的关键信息；每 3 轮自动更新一次。",
         @"仅在微信前台且处于 8:00–23:00 时检查；距上次聊天超过设定时长才主动发一句，每会话每日有上限。",
-        @"控制 AI 理解上下文所需的历史消息与聊天总结。",
-        @"会话级工具与诊断信息。",
+        @"控制 AI 理解上下文所需的历史消息与聊天总结。
+立即总结、查看已记录条数、清空聊天记录等当前聊天专属操作，请点聊天页右上角 AI 按钮进入「当前聊天设置」。",
+        @"全局工具与诊断信息。",
         @"密友：开启后密友/密群会话从首页隐藏；支持从好友列表、群聊列表多选，并设置解锁密码。"
     ];
     self.sections = @[
@@ -264,17 +266,12 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
         @[
             [self row:@"memoryEnabled" type:@"sw" title:@"启用长期记忆"],
             [self row:@"styleMimicEnabled" type:@"sw" title:@"模仿我的说话风格"],
-            [self row:@"multiBubbleEnabled" type:@"sw" title:@"长回复分行发送（多条气泡）"],
-            [self row:@"styleProfile" type:@"val" title:@"我的说话风格画像"],
-            [self row:@"learnStyle" type:@"val" title:@"学习我的说话风格（当前聊天）"],
-            [self row:@"viewMemory" type:@"val" title:@"查看当前会话记忆"],
-            [self row:@"clearMemory" type:@"val" title:@"清空当前会话记忆"]
+            [self row:@"multiBubbleEnabled" type:@"sw" title:@"长回复分行发送（多条气泡）"]
         ],
         @[
             [self row:@"proactiveEnabled" type:@"sw" title:@"主动发起话题"],
             [self row:@"proactiveIdleHours" type:@"val" title:@"多久没聊后主动发起"],
-            [self row:@"proactiveDailyMax" type:@"val" title:@"每日最多主动次数"],
-            [self row:@"triggerProactive" type:@"val" title:@"立即向当前聊天发起话题"]
+            [self row:@"proactiveDailyMax" type:@"val" title:@"每日最多主动次数"]
         ],
         @[
             [self row:@"historyMax" type:@"val" title:@"上下文历史条数"],
@@ -286,10 +283,6 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
             [self row:@"summaryPrompt" type:@"val" title:@"总结提示词"]
         ],
         @[
-            [self row:@"addCurrent" type:@"val" title:@"添加当前聊天到白名单"],
-            [self row:@"importHistory" type:@"val" title:@"查看当前会话已记录条数"],
-            [self row:@"summarizeCurrent" type:@"val" title:@"立即总结当前聊天"],
-            [self row:@"clearCurrent" type:@"val" title:@"清空当前聊天历史"],
             [self row:@"exportConfig" type:@"val" title:@"导出配置 JSON"],
             [self row:@"reloadConfig" type:@"val" title:@"重新加载配置文件"],
             [self row:@"viewDiag" type:@"val" title:@"查看诊断日志"]
