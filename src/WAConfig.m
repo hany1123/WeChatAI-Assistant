@@ -146,11 +146,13 @@ static NSString * const kWADefaultSummaryPrompt =
     self.proactiveIdleHours = 8;
     self.proactiveDailyMax = 1;
 
+    self.vaultEnabled = NO;
     self.vaultHideEnabled = NO;
     self.vaultTopEnabled = NO;
     self.vaultPassword = @"";
     self.vaultHiddenSessions = @[];
     self.vaultFavoriteSessions = @[];
+    self.vaultFavoriteGroups = @[];
 }
 
 - (instancetype)init {
@@ -218,11 +220,13 @@ static NSString * const kWADefaultSummaryPrompt =
             @"proactiveDailyMax": @(self.proactiveDailyMax)
         },
         @"vault": @{
+            @"enabled": @(self.vaultEnabled),
             @"hideEnabled": @(self.vaultHideEnabled),
             @"topEnabled": @(self.vaultTopEnabled),
             @"password": self.vaultPassword,
             @"hiddenSessions": self.vaultHiddenSessions,
-            @"favoriteSessions": self.vaultFavoriteSessions
+            @"favoriteSessions": self.vaultFavoriteSessions,
+            @"favoriteGroups": self.vaultFavoriteGroups
         }
     };
 }
@@ -329,6 +333,7 @@ static NSString * const kWADefaultSummaryPrompt =
     }
     NSDictionary *vault = root[@"vault"];
     if ([vault isKindOfClass:[NSDictionary class]]) {
+        if (vault[@"enabled"]) self.vaultEnabled = [vault[@"enabled"] boolValue];
         if (vault[@"hideEnabled"]) self.vaultHideEnabled = [vault[@"hideEnabled"] boolValue];
         if (vault[@"topEnabled"]) self.vaultTopEnabled = [vault[@"topEnabled"] boolValue];
         if (vault[@"password"]) self.vaultPassword = WAStringOrEmpty(vault[@"password"]);
@@ -347,6 +352,14 @@ static NSString * const kWADefaultSummaryPrompt =
                 if (s.length) [arr addObject:s];
             }
             self.vaultFavoriteSessions = arr;
+        }
+        if ([vault[@"favoriteGroups"] isKindOfClass:[NSArray class]]) {
+            NSMutableArray *arr = [NSMutableArray array];
+            for (id x in vault[@"favoriteGroups"]) {
+                NSString *s = WAStringOrEmpty(x);
+                if (s.length) [arr addObject:s];
+            }
+            self.vaultFavoriteGroups = arr;
         }
     }
     NSDictionary *human = root[@"human"];

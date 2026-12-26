@@ -5,6 +5,7 @@
 #import "WAAIClient.h"
 #import "WASheetUI.h"
 #import "WAFriendVault.h"
+#import "WAFriendVaultUI.h"
 #import "WAMemory.h"
 
 static const NSInteger kWAFloatingTag = 22016;
@@ -229,7 +230,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
         @"仅在微信前台且处于 8:00–23:00 时检查；距上次聊天超过设定时长才主动发一句，每会话每日有上限。",
         @"控制 AI 理解上下文所需的历史消息与聊天总结。",
         @"会话级工具与诊断信息。",
-        @"密友与隐藏会话为实验性功能。"
+        @"密友：开启后密友/密群会话从首页隐藏；支持从好友列表、群聊列表多选，并设置解锁密码。"
     ];
     self.sections = @[
         @[
@@ -294,14 +295,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
             [self row:@"viewDiag" type:@"val" title:@"查看诊断日志"]
         ],
         @[
-            [self row:@"vaultHide" type:@"sw" title:@"启用会话隐藏"],
-            [self row:@"vaultFav" type:@"val" title:@"密友会话列表"],
-            [self row:@"vaultHidden" type:@"val" title:@"隐藏会话列表"],
-            [self row:@"favCurrent" type:@"val" title:@"将当前聊天设为密友"],
-            [self row:@"hideCurrent" type:@"val" title:@"隐藏当前聊天"],
-            [self row:@"vaultTop" type:@"sw" title:@"密友会话置顶"],
-            [self row:@"restoreHidden" type:@"val" title:@"恢复全部隐藏会话"],
-            [self row:@"vaultPwd" type:@"val" title:@"隐藏管理密码"]
+            [self row:@"vaultPage" type:@"val" title:@"密友功能设置"]
         ]
     ];
 }
@@ -399,6 +393,14 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     if ([k isEqualToString:@"historyMax"]) return [NSString stringWithFormat:@"%ld 条", (long)c.historyMaxMessages];
     if ([k isEqualToString:@"summaryTrigger"]) return c.summaryTrigger;
     if ([k isEqualToString:@"summaryCount"]) return [NSString stringWithFormat:@"%ld 条", (long)c.summaryMessageCount];
+    if ([k isEqualToString:@"vaultPage"]) {
+        if (!c.vaultEnabled) {
+            return (c.vaultFavoriteSessions.count || c.vaultFavoriteGroups.count) ?
+                [NSString stringWithFormat:@"未开启 · 密友 %lu 位", (unsigned long)(c.vaultFavoriteSessions.count + c.vaultFavoriteGroups.count)] : @"未开启";
+        }
+        return [NSString stringWithFormat:@"已开启 · 密友 %lu 位 · 密群 %lu 个",
+                (unsigned long)c.vaultFavoriteSessions.count, (unsigned long)c.vaultFavoriteGroups.count];
+    }
     if ([k isEqualToString:@"vaultFav"]) return [NSString stringWithFormat:@"%lu 个", (unsigned long)c.vaultFavoriteSessions.count];
     if ([k isEqualToString:@"vaultHidden"]) return [NSString stringWithFormat:@"%lu 个", (unsigned long)c.vaultHiddenSessions.count];
     if ([k isEqualToString:@"vaultPwd"]) return c.vaultPassword.length ? @"已设置" : @"未设置";
@@ -476,6 +478,12 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     __weak typeof(self) weakSelf = self;
     NSString *cur = WAFindCurrentChatSession();
 
+    if ([k isEqualToString:@"vaultPage"]) {
+        WAFriendVaultViewController *vc = [[WAFriendVaultViewController alloc] init];
+        vc.title = @"密友功能设置";
+        [self.navigationController pushViewController:vc animated:YES];
+        return;
+    }
     if ([k isEqualToString:@"baseURL"]) { [self editTextTitle:@"API 地址" initial:c.baseURL placeholder:@"https://api.deepseek.com/v1" secure:NO save:^(NSString *t){ c.baseURL = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]; }]; return; }
     if ([k isEqualToString:@"apiKey"]) { [self editTextTitle:@"API Key" initial:c.apiKey placeholder:@"sk-..." secure:YES save:^(NSString *t){ c.apiKey = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]; }]; return; }
     if ([k isEqualToString:@"model"]) { [self editTextTitle:@"模型名称" initial:c.model placeholder:@"deepseek-chat" secure:NO save:^(NSString *t){ c.model = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]; }]; return; }

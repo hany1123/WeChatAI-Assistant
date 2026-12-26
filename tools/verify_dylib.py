@@ -49,8 +49,16 @@ REQUIRED = [
     '测试 API 连通性'.encode('utf-16-le'), '自动回复生效范围'.encode('utf-16-le'),
     '自动回复默认关闭'.encode('utf-16-le'),
     '查看诊断日志'.encode('utf-16-le'), '聊天详情注入结果'.encode('utf-16-le'),
-    '密友与隐藏会话'.encode('utf-16-le'), '启用会话隐藏'.encode('utf-16-le'),
+    '密友与隐藏会话'.encode('utf-16-le'),
     '隐藏当前聊天'.encode('utf-16-le'), '恢复全部隐藏会话'.encode('utf-16-le'),
+    '密友功能设置'.encode('utf-16-le'), '开启密友'.encode('utf-16-le'),
+    '选择朋友'.encode('utf-16-le'), '选择群聊'.encode('utf-16-le'),
+    '位好友'.encode('utf-16-le'), '个群聊'.encode('utf-16-le'), '解锁密码'.encode('utf-16-le'),
+    '请牢记密码'.encode('utf-16-le'), '忘记无法找回'.encode('utf-16-le'),
+    '密友·读取好友列表'.encode('utf-16-le'), '密友·密友列表已更新'.encode('utf-16-le'),
+    '密友·选择器打开'.encode('utf-16-le'),
+    b'getContactList:contactType:', b'getContactDisplayName', b'getContactByName:', b'CContactMgr',
+    b'WAFriendVaultViewController', b'WAContactPickerViewController',
 ]
 
 def main(path):

@@ -60,12 +60,14 @@
 @property (nonatomic, assign) double proactiveIdleHours;   // 会话静默多久后主动发起
 @property (nonatomic, assign) NSInteger proactiveDailyMax; // 每会话每天最多主动次数
 
-// 密友 / 隐藏会话（MiYou 密友功能安全子集）
+// 密友 / 隐藏会话（对齐 MiYou 密友功能）
+@property (nonatomic, assign) BOOL vaultEnabled;            // 开启密友：密友/密群会话从首页会话列表隐藏
 @property (nonatomic, assign) BOOL vaultHideEnabled;
 @property (nonatomic, assign) BOOL vaultTopEnabled;
 @property (nonatomic, copy) NSString *vaultPassword;
 @property (nonatomic, copy) NSArray<NSString *> *vaultHiddenSessions;
 @property (nonatomic, copy) NSArray<NSString *> *vaultFavoriteSessions;
+@property (nonatomic, copy) NSArray<NSString *> *vaultFavoriteGroups;
 
 + (instancetype)shared;
 - (void)load;

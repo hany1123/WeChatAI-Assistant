@@ -1,8 +1,8 @@
-// 密友 / 隐藏会话：对照 MiYou.dylib 的 mHideFriendList / mHideRoomList / filterSessionList /
-// hideSession: / rebuildMainSessions / updateMainSessionList / TopSessionByName: 取证。
+// 密友 / 隐藏会话：对齐 MiYou 的密友功能（密友列表、密群列表、隐藏会话、解锁密码）。
 // 8.0.75 真实宿主结构：会话总表在 MainSessionMgr（MMUserService），字段
 // _topSessions / _normalSessions / _allTopSessions（元素为 MainSessionInfoItem，内含 mainSession ->
-// MMSessionInfo，m_nsUserName 为会话 id）；置顶接口 TopSessionByName: 在 MMNewSessionMgr（旧版为 MMSessionMgr）。
+// MMSessionInfo，m_nsUserName 为会话 id）；置顶接口 TopSessionByName: 在 MMNewSessionMgr（旧版为 MMSessionMgr）；
+// 好友列表来自 CContactMgr -getContactList:contactType:（listType=1, contactType=0）。
 // 安全边界：只在宿主重建会话列表后过滤其已有的可变数组；不构造宿主 cell、不替换 ivar 类型、
 // 不 hook 系统类、不实现批量群发 / 自动抢红包 / 改步数位置等高风险模块。
 #import "WAFriendVault.h"
@@ -65,10 +65,105 @@ static id WAFindService(NSString *className) {
     return nil;
 }
 
+static id WAContactMgrService(void) {
+    return WAFindService(@"CContactMgr");
+}
+
+static NSString *WAContactDisplayName(id c) {
+    if (!c) return nil;
+    NSString *name = nil;
+    if ([c respondsToSelector:@selector(getContactDisplayName)]) {
+        @try {
+            id v = ((id (*)(id, SEL))objc_msgSend)(c, @selector(getContactDisplayName));
+            if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length) name = v;
+        } @catch (NSException *e) {}
+    }
+    if (!name.length) {
+        for (NSString *k in @[@"m_nsRemark", @"m_nsNickName", @"m_nsUsrName"]) {
+            @try {
+                id v = [c valueForKey:k];
+                if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length) { name = v; break; }
+            } @catch (NSException *e) {}
+        }
+    }
+    return name;
+}
+
+static NSString *WAContactPinyin(id c, NSString *name) {
+    if (c) {
+        for (NSString *k in @[@"m_nsDisplayNamePY", @"m_nsRemarkPYFull", @"m_nsFullPY", @"m_nsShortPY"]) {
+            @try {
+                id v = [c valueForKey:k];
+                if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length) return v;
+            } @catch (NSException *e) {}
+        }
+    }
+    return name ?: @"";
+}
+
+static NSDictionary *WAContactDict(id c, BOOL group) {
+    if (!c) return nil;
+    NSString *sid = [WAFriendVault sessionIdFromObject:c];
+    if (!sid.length) {
+        @try {
+            id v = [c valueForKey:@"m_nsUsrName"];
+            if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length) sid = v;
+        } @catch (NSException *e) {}
+    }
+    if (!sid.length) return nil;
+    NSString *name = WAContactDisplayName(c) ?: sid;
+    NSString *py = WAContactPinyin(c, name);
+    NSString *trimmed = [py stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    unichar ch = trimmed.length ? [trimmed characterAtIndex:0] : 0;
+    if (ch >= 'a' && ch <= 'z') ch = (unichar)(ch - 32);
+    if (!((ch >= 'A' && ch <= 'Z'))) ch = '#';
+    NSString *letter = [NSString stringWithCharacters:&ch length:1];
+    NSString *avatar = @"";
+    @try {
+        id v = [c valueForKey:@"m_nsHeadImgUrl"];
+        if ([v isKindOfClass:[NSString class]]) avatar = v;
+    } @catch (NSException *e) {}
+    if (!avatar.length) {
+        @try {
+            id v = [c valueForKey:@"m_nsHeadHDImgUrl"];
+            if ([v isKindOfClass:[NSString class]]) avatar = v;
+        } @catch (NSException *e) {}
+    }
+    return @{@"id": sid, @"name": name, @"pinyin": py ?: @"", @"letter": letter,
+             @"avatar": avatar, @"group": @(group)};
+}
+
+static id WAContactByName(NSString *sid) {
+    if (!sid.length) return nil;
+    id mgr = WAContactMgrService();
+    if (!mgr || ![mgr respondsToSelector:@selector(getContactByName:)]) return nil;
+    @try {
+        return ((id (*)(id, SEL, id))objc_msgSend)(mgr, @selector(getContactByName:), sid);
+    } @catch (NSException *e) { return nil; }
+}
+
+static NSDictionary *WASyntheticContactDict(NSString *sid, BOOL group) {
+    if (!sid.length) return nil;
+    id c = WAContactByName(sid);
+    NSDictionary *d = WAContactDict(c, group);
+    if (d) return d;
+    return @{@"id": sid, @"name": sid, @"pinyin": sid, @"letter": @"#", @"avatar": @"", @"group": @(group)};
+}
+
+static NSComparisonResult WACompareContacts(NSDictionary *a, NSDictionary *b) {
+    NSString *la = a[@"letter"] ?: @"#", *lb = b[@"letter"] ?: @"#";
+    NSComparisonResult r = [la compare:lb];
+    if (r != NSOrderedSame) return r;
+    NSString *pa = a[@"pinyin"] ?: a[@"name"] ?: @"", *pb = b[@"pinyin"] ?: b[@"name"] ?: @"";
+    r = [pa localizedCaseInsensitiveCompare:pb];
+    if (r != NSOrderedSame) return r;
+    return [a[@"name"] localizedCompare:b[@"name"]];
+}
+
 static void WAFilterMainSessionMgr(id mgr) {
     if (gWVFiltering || !mgr) return;
-    WAConfig *cfg = WAConfig.shared;
-    if (!cfg.vaultHideEnabled || !cfg.vaultHiddenSessions.count) return;
+    NSSet<NSString *> *hiddenSet = [WAFriendVault effectiveHiddenSessions];
+    if (!hiddenSet.count) return;
     gWVFiltering = YES;
     @try {
         Class cls = [mgr class];
@@ -86,7 +181,7 @@ static void WAFilterMainSessionMgr(id mgr) {
             NSMutableArray *toRemove = [NSMutableArray array];
             for (id item in [arr copy]) {
                 NSString *sid = [WAFriendVault sessionIdFromObject:item];
-                if (sid.length && [cfg.vaultHiddenSessions containsObject:sid]) [toRemove addObject:item];
+                if (sid.length && [hiddenSet containsObject:sid]) [toRemove addObject:item];
             }
             if (toRemove.count) {
                 [arr removeObjectsInArray:toRemove];
@@ -105,7 +200,7 @@ static void WAFilterMainSessionMgr(id mgr) {
             }
         }
         if (totalRemoved) {
-            WADiagLog(@"密友·本次共从主会话表移除 %ld 个隐藏会话", (long)totalRemoved);
+            WADiagLog(@"密友·本次共从主会话表移除 %ld 个会话", (long)totalRemoved);
         }
     } @catch (NSException *e) {
         WADiagLog(@"密友·会话列表过滤异常: %@", e.reason);
@@ -143,6 +238,120 @@ static void WAUpdateMainSessionListIMP(id self, SEL _cmd) {
 
 + (NSString *)sessionIdFromObject:(id)obj {
     return WASessionIdFromObjectDepth(obj, 0);
+}
+
++ (NSSet<NSString *> *)effectiveHiddenSessions {
+    WAConfig *cfg = WAConfig.shared;
+    NSMutableSet<NSString *> *set = [NSMutableSet set];
+    if (cfg.vaultHideEnabled) [set addObjectsFromArray:cfg.vaultHiddenSessions];
+    if (cfg.vaultEnabled) {
+        [set addObjectsFromArray:cfg.vaultFavoriteSessions];
+        [set addObjectsFromArray:cfg.vaultFavoriteGroups];
+    }
+    return set;
+}
+
++ (NSArray<NSDictionary *> *)friendsForPicker {
+    id mgr = WAContactMgrService();
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    if (mgr && [mgr respondsToSelector:@selector(getContactList:contactType:)]) {
+        NSArray *list = nil;
+        @try {
+            list = ((id (*)(id, SEL, unsigned int, unsigned int))objc_msgSend)(mgr, @selector(getContactList:contactType:), 1u, 0u);
+        } @catch (NSException *e) {
+            WADiagLog(@"密友·读取好友列表异常: %@", e.reason);
+        }
+        if ([list isKindOfClass:[NSArray class]]) {
+            for (id c in list) {
+                NSDictionary *d = WAContactDict(c, NO);
+                if (!d) continue;
+                NSString *sid = d[@"id"];
+                if (![sid isKindOfClass:[NSString class]] || !sid.length) continue;
+                if ([sid containsString:@"@chatroom"] || [sid hasPrefix:@"gh_"] || [sid isEqualToString:@"filehelper"]) continue;
+                int uiType = 0;
+                @try { uiType = [[c valueForKey:@"m_uiType"] intValue]; } @catch (NSException *e) {}
+                if (uiType == 1 || uiType == 2 || uiType == 3) continue;
+                if ([seen containsObject:sid]) continue;
+                [seen addObject:sid];
+                [out addObject:d];
+            }
+        }
+    }
+    WADiagLog(@"密友·读取好友列表 %lu 人 (CContactMgr=%@)", (unsigned long)out.count, mgr ? @"是" : @"否");
+    return [out sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return WACompareContacts(a, b);
+    }];
+}
+
++ (NSArray<NSDictionary *> *)groupsForPicker {
+    id mgr = WAContactMgrService();
+    NSMutableDictionary<NSString *, NSDictionary *> *map = [NSMutableDictionary dictionary];
+    // 1) CContactMgr 群聊列表（listType=2 在部分版本返回群聊；结果统一按 @chatroom / 类型过滤）
+    if (mgr && [mgr respondsToSelector:@selector(getContactList:contactType:)]) {
+        NSArray *list = nil;
+        @try {
+            list = ((id (*)(id, SEL, unsigned int, unsigned int))objc_msgSend)(mgr, @selector(getContactList:contactType:), 2u, 0u);
+        } @catch (NSException *e) {}
+        if ([list isKindOfClass:[NSArray class]]) {
+            for (id c in list) {
+                NSDictionary *d = WAContactDict(c, YES);
+                if (!d) continue;
+                NSString *sid = d[@"id"];
+                BOOL isRoom = [sid containsString:@"@chatroom"];
+                BOOL typeRoom = NO;
+                @try { typeRoom = [[c valueForKey:@"m_uiType"] intValue] == 2; } @catch (NSException *e) {}
+                if (!isRoom && !typeRoom) continue;
+                map[sid] = d;
+            }
+        }
+    }
+    // 2) MMNewSessionMgr 会话列表里的群聊（保证最近聊过的群都能出现在选择列表）
+    id sessMgr = WAFindService(@"MMNewSessionMgr");
+    if (sessMgr && [sessMgr respondsToSelector:@selector(GetSessionInfoList)]) {
+        NSArray *sessions = nil;
+        @try {
+            id v = ((id (*)(id, SEL))objc_msgSend)(sessMgr, @selector(GetSessionInfoList));
+            if ([v isKindOfClass:[NSArray class]]) sessions = v;
+        } @catch (NSException *e) {}
+        for (id item in sessions) {
+            NSString *sid = [self sessionIdFromObject:item];
+            if (!sid.length || ![sid containsString:@"@chatroom"]) continue;
+            if (map[sid]) continue;
+            NSDictionary *d = WASyntheticContactDict(sid, YES);
+            if (d) map[sid] = d;
+        }
+    }
+    // 3) 配置里已有的群聊（密友/隐藏/密群）即使暂时找不到联系人也保留
+    WAConfig *cfg = WAConfig.shared;
+    NSMutableSet<NSString *> *extra = [NSMutableSet setWithArray:cfg.vaultFavoriteGroups];
+    for (NSString *sid in cfg.vaultFavoriteSessions) if ([sid containsString:@"@chatroom"]) [extra addObject:sid];
+    for (NSString *sid in cfg.vaultHiddenSessions) if ([sid containsString:@"@chatroom"]) [extra addObject:sid];
+    for (NSString *sid in extra) {
+        if (!sid.length || map[sid]) continue;
+        NSDictionary *d = WASyntheticContactDict(sid, YES);
+        if (d) map[sid] = d;
+    }
+    WADiagLog(@"密友·读取群聊列表 %lu 个", (unsigned long)map.count);
+    return [[map allValues] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return WACompareContacts(a, b);
+    }];
+}
+
++ (NSArray<NSDictionary *> *)sessionsForPicker {
+    NSMutableArray<NSDictionary *> *all = [NSMutableArray array];
+    [all addObjectsFromArray:[self friendsForPicker]];
+    [all addObjectsFromArray:[self groupsForPicker]];
+    return [all sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return WACompareContacts(a, b);
+    }];
+}
+
++ (NSString *)displayNameForSession:(NSString *)session {
+    if (!session.length) return @"";
+    id c = WAContactByName(session);
+    NSString *name = WAContactDisplayName(c);
+    return name.length ? name : session;
 }
 
 + (void)install {
