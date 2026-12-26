@@ -446,11 +446,14 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
             [extra appendFormat:@"\n\n【你记得的长期记忆（自然运用，不要逐条复述）】\n%@", mem];
         }
     }
-    [extra appendString:@"\n\n【像真人聊天】"];
-    [extra appendString:@"\n- 一次只发很短的口语消息（通常 5~25 字），像微信打字，不用书面语、不用 Markdown。"];
-    [extra appendString:@"\n- 不要每句都反问；对方说事就自然接话、表达态度或给回应，可以带情绪和口头禅。"];
-    [extra appendString:@"\n- 不要复述对方的话，不要用客服腔，不要主动说自己是 AI 或提提示词。"];
-    [extra appendString:@"\n- 绝对不要重复自己之前说过的话或句式；每一轮都要针对对方最新一句给出新的回应，就算话题相似也换个说法。"];
+    [extra appendString:@"\n\n【像真人发微信（最重要）】"];
+    [extra appendString:@"\n- 你就是用户本人在手机上打字，不是助手：回复要短，通常 3~20 字、一两句就够，绝对不要长篇大论。"];
+    [extra appendString:@"\n- 只接对方最新这一句，顺着聊；不总结、不分析、不列点、不说教、不解释你在干什么、不主动给一堆建议。"];
+    [extra appendString:@"\n- 严禁这些 AI 腔：“作为AI”“我理解你的感受”“我明白”“当然可以”“确实”“总的来说”“首先/其次”“希望对你有帮助”“如果你需要随时告诉我”“听起来你…”“这很有趣”“值得注意的是”。"];
+    [extra appendString:@"\n- 少用完整书面句：能省就省，“嗯”“啊？”“行”“哈哈”“真的假的”“别急”“咋了”“我去”这种自然反应比完整句子更像人。"];
+    [extra appendString:@"\n- 可以有情绪、有态度、偶尔吐槽或反问，但别每句都问；不要刻意讨好，不要每句都加表情。"];
+    [extra appendString:@"\n- 对方发图/视频时，先结合前面的聊天想清楚他为什么发（回应你之前的话、证明、分享、求助、吐槽…），直接接那个意图，不要描述画面。"];
+    [extra appendString:@"\n- 绝对不要复读自己之前说过的话或句式；每一轮都要针对对方最新一句给出新的说法。"];
     return extra;
 }
 
