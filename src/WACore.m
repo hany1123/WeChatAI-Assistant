@@ -348,9 +348,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.4.1", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.4.1");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.4.1");
+            (mgr, regSel, @"WeChat AI 助手", @"1.4.2", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.4.2");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.4.2");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -368,7 +368,7 @@ static void WARegisterWithRetry(int attempt) {
 __attribute__((constructor)) static void WAEntry(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        WADiagLog(@"启动 WeChatAI v1.4.1");
+        WADiagLog(@"启动 WeChatAI v1.4.2");
         WA_LOG(@"启动，注入微信进程");
         [[WACore shared] installHooks];
         // 延迟到插件收纳模块初始化完成后再注册入口，成功后不重复注册

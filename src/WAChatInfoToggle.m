@@ -11,6 +11,7 @@
 static NSMutableDictionary<NSString *, NSValue *> *gOrigSectionMethods = nil;
 static NSMutableDictionary<NSString *, NSValue *> *gOrigReloads = nil;
 static char kWASectionInjectedKey;
+static BOOL gWAInjecting = NO;
 
 static BOOL WASessionLooksValid(NSString *s) {
     if (s.length < 6 || s.length > 128) return NO;
@@ -253,7 +254,7 @@ static void WAInstallChatInfoHooks(void) {
     gOrigSectionMethods = [NSMutableDictionary dictionary];
     gOrigReloads = [NSMutableDictionary dictionary];
     NSArray<NSString *> *sectionSels = @[@"addDonotdisturbSection", @"addMessageToolBarSection",
-                                         @"addChatSettingSection", @"addHideFriendSection"];
+                                         @"addChatSettingSection"];
     SEL reloadSel = @selector(reloadTableData);
     int count = objc_getClassList(NULL, 0);
     if (count <= 0) return;
@@ -263,8 +264,9 @@ static void WAInstallChatInfoHooks(void) {
     for (int i = 0; i < count; i++) {
         Class cls = list[i];
         NSString *name = NSStringFromClass(cls);
-        if ([name hasPrefix:@"WA"]) continue;
-        // section 方法不限定类名：注入守卫（会话识别 + WCTableViewManager）保证不误伤
+        if ([name hasPrefix:@"WA"] || [name hasPrefix:@"MiYou"] || [name hasPrefix:@"MY"] || [name hasPrefix:@"DA"]) continue;
+        if (!WAIsViewControllerClass(cls)) continue;
+        if (!class_getInstanceVariable(cls, "m_tableViewManager")) continue;
         for (NSString *selName in sectionSels) {
             SEL sel = NSSelectorFromString(selName);
             if (!WAHasOwnMethod(cls, sel)) continue;
@@ -277,8 +279,7 @@ static void WAInstallChatInfoHooks(void) {
             installed++;
             WADiagLog(@"hook 聊天详情 section 方法: %@ %@", name, selName);
         }
-        if (WAIsViewControllerClass(cls) && WAHasOwnMethod(cls, reloadSel) &&
-            (class_getInstanceVariable(cls, "m_tableViewManager") || class_getInstanceVariable(cls, "m_tableViewInfo"))) {
+        if (WAHasOwnMethod(cls, reloadSel) && class_getInstanceVariable(cls, "m_tableViewInfo")) {
             Method m = class_getInstanceMethod(cls, reloadSel);
             IMP orig = method_getImplementation(m);
             if (orig && orig != (IMP)WAChatInfoReloadIMP) {
@@ -299,12 +300,10 @@ static void WAInstallChatInfoHooks(void) {
 }
 
 + (void)injectIntoController:(id)vc {
+    if (gWAInjecting) return;  // 防止 reloadData 触发重入导致栈溢出
     if (!vc || ![vc isKindOfClass:[UIViewController class]]) return;
     NSString *session = WAExtractSession(vc);
-    if (!session.length) {
-        WADiagLog(@"聊天详情跳过(未提取到会话): %@", NSStringFromClass([vc class]));
-        return;
-    }
+    if (!session.length) return;
 
     id manager = WAExtractManager(vc);
     id section = manager ? WAExtractSectionFromManager(manager) : nil;
@@ -316,24 +315,25 @@ static void WAInstallChatInfoHooks(void) {
         path = @"m_tableViewInfo";
     }
     if (!section) {
-        WADiagLog(@"聊天详情跳过(无可用 section): %@ session=%@", NSStringFromClass([vc class]), session);
+        WADiagLog(@"聊天详情跳过(无可用 section): %@", NSStringFromClass([vc class]));
         return;
     }
     if (objc_getAssociatedObject(section, &kWASectionInjectedKey)) return;
-    objc_setAssociatedObject(section, &kWASectionInjectedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    Class cls = [vc class];
-    SEL toggleSel = @selector(waToggleAIAssistant:);
-    SEL testSel = @selector(waRunAIConnectionTest);
-    if (!class_getInstanceMethod(cls, toggleSel)) class_addMethod(cls, toggleSel, (IMP)WAToggleAIAssistant, "v@:Q");
-    if (!class_getInstanceMethod(cls, testSel)) class_addMethod(cls, testSel, (IMP)WARunConnectionTest, "v@:");
-
+    gWAInjecting = YES;
+    NSInteger inserted = 0;
     @try {
+        Class cls = [vc class];
+        SEL toggleSel = @selector(waToggleAIAssistant:);
+        SEL testSel = @selector(waRunAIConnectionTest);
+        if (!class_getInstanceMethod(cls, toggleSel)) class_addMethod(cls, toggleSel, (IMP)WAToggleAIAssistant, "v@:Q");
+        if (!class_getInstanceMethod(cls, testSel)) class_addMethod(cls, testSel, (IMP)WARunConnectionTest, "v@:");
+
         SEL switchCellSel = @selector(switchCellForSel:target:title:on:);
         SEL normalCellSel = @selector(normalCellForSel:target:title:accessoryType:);
         Class switchCls = WAFindClassWithClassMethod(switchCellSel);
         Class normalCls = WAFindClassWithClassMethod(normalCellSel);
-        BOOL switchDone = NO;
+        // 仅插入宿主工厂生成的 cell；原生 UITableViewCell 与宿主 cellData 类型不兼容，禁止塞入
         if (switchCls) {
             @try {
                 BOOL on = [[WAConfig shared] isSessionAllowed:session];
@@ -341,58 +341,47 @@ static void WAInstallChatInfoHooks(void) {
                     (switchCls, switchCellSel, toggleSel, vc, @"启用 AI 助手", on);
                 if (cell) {
                     ((void (*)(id, SEL, id))objc_msgSend)(section, @selector(addCell:), cell);
-                    switchDone = YES;
+                    inserted++;
                 }
             } @catch (NSException *e) {
-                WADiagLog(@"宿主开关 cell 构造失败，降级原生: %@", e.reason);
+                WADiagLog(@"宿主开关 cell 构造失败: %@", e.reason);
             }
         }
-        if (!switchDone) {
-            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-            cell.textLabel.text = @"启用 AI 助手";
-            UISwitch *sw = [[UISwitch alloc] init];
-            sw.on = [[WAConfig shared] isSessionAllowed:session];
-            [sw addTarget:vc action:toggleSel forControlEvents:UIControlEventValueChanged];
-            cell.accessoryView = sw;
-            ((void (*)(id, SEL, id))objc_msgSend)(section, @selector(addCell:), cell);
-            WADiagLog(@"聊天详情使用降级 UISwitch 单元格");
-        }
-        BOOL testDone = NO;
         if (normalCls) {
             @try {
                 id testCell = ((id (*)(id, SEL, SEL, id, NSString *, NSInteger))objc_msgSend)
                     (normalCls, normalCellSel, testSel, vc, @"测试 AI 接口连通性", 1);
                 if (testCell) {
                     ((void (*)(id, SEL, id))objc_msgSend)(section, @selector(addCell:), testCell);
-                    testDone = YES;
+                    inserted++;
                 }
             } @catch (NSException *e) {
-                WADiagLog(@"宿主测试 cell 构造失败，降级原生: %@", e.reason);
+                WADiagLog(@"宿主测试 cell 构造失败: %@", e.reason);
             }
         }
-        if (!testDone) {
-            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-            cell.textLabel.text = @"测试 AI 接口连通性";
-            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-            UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:vc action:testSel];
-            [cell addGestureRecognizer:tap];
-            ((void (*)(id, SEL, id))objc_msgSend)(section, @selector(addCell:), cell);
+        if (inserted > 0) {
+            objc_setAssociatedObject(section, &kWASectionInjectedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            id tableView = nil;
+            if ([manager respondsToSelector:@selector(tableView)]) {
+                tableView = ((id (*)(id, SEL))objc_msgSend)(manager, @selector(tableView));
+            }
+            if (!tableView && [tableViewInfo respondsToSelector:@selector(getTableView)]) {
+                tableView = ((id (*)(id, SEL))objc_msgSend)(tableViewInfo, @selector(getTableView));
+            }
+            if ([tableView respondsToSelector:@selector(reloadData)]) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    @try { ((void (*)(id, SEL))objc_msgSend)(tableView, @selector(reloadData)); }
+                    @catch (NSException *e) { WADiagLog(@"聊天详情表格刷新异常: %@", e.reason); }
+                });
+            }
         }
-        id tableView = nil;
-        if ([manager respondsToSelector:@selector(tableView)]) {
-            tableView = ((id (*)(id, SEL))objc_msgSend)(manager, @selector(tableView));
-        }
-        if (!tableView && [tableViewInfo respondsToSelector:@selector(getTableView)]) {
-            tableView = ((id (*)(id, SEL))objc_msgSend)(tableViewInfo, @selector(getTableView));
-        }
-        if ([tableView respondsToSelector:@selector(reloadData)]) {
-            ((void (*)(id, SEL))objc_msgSend)(tableView, @selector(reloadData));
-        }
-        WADiagLog(@"聊天详情已插入: session=%@ path=%@ section=%@ switchCls=%@",
-                  session, path, NSStringFromClass([section class]),
-                  switchCls ? NSStringFromClass(switchCls) : @"fallback");
+        WADiagLog(@"聊天详情注入结果: inserted=%ld session=%@ path=%@ section=%@ switchCls=%@",
+                  (long)inserted, session, path, NSStringFromClass([section class]),
+                  switchCls ? NSStringFromClass(switchCls) : @"nil");
     } @catch (NSException *e) {
-        WADiagLog(@"聊天详情单元格构造异常: %@", e.reason);
+        WADiagLog(@"聊天详情注入异常: %@", e.reason);
+    } @finally {
+        gWAInjecting = NO;
     }
 }
 
