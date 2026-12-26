@@ -353,6 +353,17 @@ NSString *WAFindCurrentChatSession(void) {
                 }
             }
             BOOL gotReal = isVideo ? [self isRealMediaFilePath:msg.videoPath] : [self isRealMediaFilePath:msg.imagePath];
+            if (gotReal && attempt < 2) {
+                // 文件刚出现时可能还在写入（甚至稍后被微信改名/重写），等它稳定 1.5s 再读，避免读到半截文件解码失败
+                NSString *rp = isVideo ? msg.videoPath : msg.imagePath;
+                NSDate *mod = [[[NSFileManager defaultManager] attributesOfItemAtPath:rp error:nil] objectForKey:NSFileModificationDate];
+                NSTimeInterval age = mod ? -[mod timeIntervalSinceNow] : 999;
+                if (age < 1.5) {
+                    WADiagLog(@"文件传输助手测试: %@刚写入磁盘(%.1fs)，1.0s 后确认稳定", isVideo ? @"视频" : @"原图", age < 0 ? 0 : age);
+                    [self deliverFileHelperMedia:msg wrap:wrap attempt:attempt + 1 delay:1.0];
+                    return;
+                }
+            }
             if (!gotReal && attempt < 2) {
                 NSTimeInterval next = (attempt == 0) ? 1.2 : 2.2;
                 WADiagLog(@"文件传输助手测试: %@尚未落盘，%.1fs 后重试(第%ld次)", isVideo ? @"视频" : @"原图", next, (long)attempt + 1);
@@ -821,9 +832,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.8.7", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.8.7");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.8.7");
+            (mgr, regSel, @"WeChat AI 助手", @"1.8.8", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.8.8");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.8.8");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -844,7 +855,7 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.8.7（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.8.8（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
         WAInstallCrashLogger();
         WADiagLog(@"崩溃取证已启用: diag=%@", WADiagFilePath());

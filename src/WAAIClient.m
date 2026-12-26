@@ -19,7 +19,10 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     NSData *raw = [NSData dataWithContentsOfFile:path];
     if (!raw.length) return nil;
     UIImage *img = [UIImage imageWithData:raw];
-    if (!img) return nil;
+    if (!img) {
+        WADiagLog(@"图片解码失败: %@ (%lu 字节)", path.lastPathComponent, (unsigned long)raw.length);
+        return nil;
+    }
     NSString *ext = path.pathExtension.lowercaseString ?: @"";
     BOOL standard = ([ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"] ||
                      [ext isEqualToString:@"png"] || [ext isEqualToString:@"webp"]);
@@ -62,6 +65,168 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     while ([base hasSuffix:@"/"]) base = [base substringToIndex:base.length - 1];
     if ([base hasSuffix:@"/chat/completions"]) return base;
     return [base stringByAppendingString:@"/chat/completions"];
+}
+
+// Anthropic Messages 端点：Dots 官方文档里 /v1/messages 明确支持 base64 图片（/v1/chat/completions 的
+// image_url 只写了“模型服务可访问的公开 URL”，实测 data URI 会被忽略导致模型说看不到图）
+- (NSString *)anthropicMessagesURL {
+    NSString *u = [self endpointURL];
+    NSString *suffix = @"/chat/completions";
+    if ([u hasSuffix:suffix]) {
+        return [[u substringToIndex:u.length - suffix.length] stringByAppendingString:@"/messages"];
+    }
+    return [u stringByAppendingString:@"/messages"];
+}
+
+- (NSDictionary *)anthropicImageBlockFromDataURI:(NSString *)dataURI {
+    if (![dataURI hasPrefix:@"data:"]) return nil;
+    NSRange comma = [dataURI rangeOfString:@","];
+    if (comma.location == NSNotFound) return nil;
+    NSString *meta = [dataURI substringWithRange:NSMakeRange(5, comma.location - 5)];
+    NSString *b64 = [dataURI substringFromIndex:comma.location + 1];
+    if (!b64.length) return nil;
+    NSString *mime = @"image/jpeg";
+    NSRange semi = [meta rangeOfString:@";"];
+    NSString *m = semi.location == NSNotFound ? meta : [meta substringToIndex:semi.location];
+    if (m.length && [m containsString:@"/"]) mime = m;
+    return @{@"type": @"image", @"source": @{@"type": @"base64", @"media_type": mime, @"data": b64}};
+}
+
+- (NSDictionary *)anthropicBodyFromOpenAIPayload:(NSArray *)payload systemPrompt:(NSString *)sys maxTokens:(NSInteger)maxTokens {
+    NSMutableArray *amsg = [NSMutableArray array];
+    for (NSDictionary *m in payload) {
+        if (![m isKindOfClass:[NSDictionary class]]) continue;
+        NSString *role = WAStringOrEmpty(m[@"role"]);
+        if (!role.length || [role isEqualToString:@"system"]) continue;
+        id content = m[@"content"];
+        NSMutableArray *blocks = [NSMutableArray array];
+        if ([content isKindOfClass:[NSString class]]) {
+            [blocks addObject:@{@"type": @"text", @"text": content}];
+        } else if ([content isKindOfClass:[NSArray class]]) {
+            for (id b in (NSArray *)content) {
+                if (![b isKindOfClass:[NSDictionary class]]) continue;
+                NSString *t = WAStringOrEmpty(b[@"type"]);
+                if ([t isEqualToString:@"text"]) {
+                    NSString *tx = WAStringOrEmpty(b[@"text"]);
+                    if (tx.length) [blocks addObject:@{@"type": @"text", @"text": tx}];
+                } else if ([t isEqualToString:@"image_url"]) {
+                    id img = b[@"image_url"];
+                    NSString *url = [img isKindOfClass:[NSDictionary class]] ? WAStringOrEmpty(img[@"url"]) : @"";
+                    if ([url hasPrefix:@"data:"]) {
+                        NSDictionary *ib = [self anthropicImageBlockFromDataURI:url];
+                        if (ib) [blocks addObject:ib];
+                    } else if (url.length) {
+                        [blocks addObject:@{@"type": @"image", @"source": @{@"type": @"url", @"url": url}}];
+                    }
+                }
+            }
+        }
+        if (!blocks.count) continue;
+        NSDictionary *last = amsg.lastObject;
+        if (last && [WAStringOrEmpty(last[@"role"]) isEqualToString:role]) {
+            NSMutableArray *merged = [NSMutableArray arrayWithArray:last[@"content"]];
+            [merged addObjectsFromArray:blocks];
+            [amsg replaceObjectAtIndex:amsg.count - 1 withObject:@{@"role": role, @"content": merged}];
+        } else {
+            [amsg addObject:@{@"role": role, @"content": blocks}];
+        }
+    }
+    NSMutableDictionary *body = [NSMutableDictionary dictionary];
+    body[@"model"] = WAConfig.shared.model.length ? WAConfig.shared.model : @"dots3-note-prev";
+    body[@"max_tokens"] = @(MAX(64, maxTokens));
+    body[@"stream"] = @NO;
+    if (sys.length) body[@"system"] = sys;
+    body[@"thinking"] = @{@"type": @"disabled"};
+    body[@"messages"] = amsg;
+    return body;
+}
+
+- (void)postAnthropicMessages:(NSArray *)payload
+                 systemPrompt:(NSString *)sys
+                    maxTokens:(NSInteger)maxTokens
+                   completion:(void (^)(NSString *text, NSError *error))completion {
+    WAConfig *cfg = WAConfig.shared;
+    NSDictionary *body = [self anthropicBodyFromOpenAIPayload:payload systemPrompt:sys maxTokens:maxTokens];
+    NSData *json = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+    if (!json) {
+        if (completion) completion(nil, [NSError errorWithDomain:@"WAAI" code:3 userInfo:@{NSLocalizedDescriptionKey: @"请求体序列化失败"}]);
+        return;
+    }
+    NSString *urlStr = [self anthropicMessagesURL];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlStr]
+                                                       cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                   timeoutInterval:MAX(20, cfg.timeout)];
+    req.HTTPMethod = @"POST";
+    [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    [req setValue:@"2023-06-01" forHTTPHeaderField:@"anthropic-version"];
+    if (cfg.apiKey.length) {
+        [req setValue:cfg.apiKey forHTTPHeaderField:@"api-key"];
+        [req setValue:[NSString stringWithFormat:@"Bearer %@", cfg.apiKey] forHTTPHeaderField:@"Authorization"];
+    }
+    req.HTTPBody = json;
+    NSDate *start = [NSDate date];
+    WADiagLog(@"Anthropic 多模态请求开始: %@ model=%@ 字节=%lu", urlStr, body[@"model"], (unsigned long)json.length);
+    NSURLSessionConfiguration *sconf = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    sconf.timeoutIntervalForRequest = MAX(20, cfg.timeout);
+    sconf.timeoutIntervalForResource = MAX(30, cfg.timeout + 15);
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:sconf];
+    NSURLSessionDataTask *task = [session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        [session finishTasksAndInvalidate];
+        double elapsed = -[start timeIntervalSinceNow];
+        if (error) {
+            WADiagLog(@"Anthropic 多模态网络失败(%.1fs): %@", elapsed, error.localizedDescription);
+            if (completion) completion(nil, error);
+            return;
+        }
+        NSHTTPURLResponse *http = [response isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)response : nil;
+        NSInteger code = http ? http.statusCode : 0;
+        NSString *respText = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
+        if (code < 200 || code >= 300) {
+            WADiagLog(@"Anthropic 多模态 HTTP %ld: %@", (long)code, [respText substringToIndex:MIN(respText.length, 240)]);
+            if (completion) completion(nil, [NSError errorWithDomain:@"WAAI" code:code userInfo:
+                @{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Anthropic 接口返回 HTTP %ld", (long)code]}]);
+            return;
+        }
+        NSDictionary *obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        NSArray *contentArr = [obj isKindOfClass:[NSDictionary class]] ? obj[@"content"] : nil;
+        NSMutableString *text = [NSMutableString string];
+        if ([contentArr isKindOfClass:[NSArray class]]) {
+            for (id b in contentArr) {
+                if (![b isKindOfClass:[NSDictionary class]]) continue;
+                if ([WAStringOrEmpty(b[@"type"]) isEqualToString:@"text"]) {
+                    NSString *t = WAStringOrEmpty(b[@"text"]);
+                    if (t.length) [text appendString:t];
+                }
+            }
+        }
+        NSString *out = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (!out.length) {
+            WADiagLog(@"Anthropic 多模态返回空文本(%.1fs) 响应=%@", elapsed, [respText substringToIndex:MIN(respText.length, 200)]);
+            if (completion) completion(nil, [NSError errorWithDomain:@"WAAI" code:4 userInfo:@{NSLocalizedDescriptionKey: @"模型返回内容为空"}]);
+            return;
+        }
+        WADiagLog(@"Anthropic 多模态请求完成(%.1fs) 长度=%lu", elapsed, (unsigned long)out.length);
+        if (completion) completion(out, nil);
+    }];
+    [task resume];
+}
+
+- (void)sendPlainFallbackFromMessages:(NSArray *)messages
+                         systemPrompt:(NSString *)sys
+                            maxTokens:(NSInteger)maxTokens
+                             expected:(NSString *)expected
+                              isVideo:(BOOL)isVideo
+                           completion:(void (^)(NSString *text, NSError *error))completion {
+    NSMutableArray *plain = [NSMutableArray arrayWithArray:messages];
+    NSDictionary *last = plain.lastObject;
+    if (last && [last[@"content"] isKindOfClass:[NSArray class]]) {
+        [plain removeLastObject];
+        NSString *fb = expected.length ? expected : (isVideo ? @"[对方发来一段视频]" : @"[对方发来一张图片]");
+        [plain addObject:@{@"role": @"user", @"content": fb}];
+    }
+    NSMutableArray *payload2 = [NSMutableArray arrayWithObject:@{@"role": @"system", @"content": sys}];
+    [payload2 addObjectsFromArray:plain];
+    [self postMessages:payload2 systemPrompt:sys maxTokens:maxTokens completion:completion];
 }
 
 - (NSMutableArray<NSDictionary *> *)messagesForSession:(NSString *)session limit:(NSInteger)limit {
@@ -426,20 +591,31 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
         return;
     }
     WADiagLog(@"多模态请求: 媒体大小 dataURI 图片=%lu KB 视频=%lu KB", (unsigned long)(imageDataURI.length / 1365), (unsigned long)(videoDataURI.length / 1365));
+    if (imageDataURI.length && !videoDataURI.length && [self isDotsEndpoint]) {
+        // Dots 官方 Chat Completions 文档中 image_url 要求公开 URL；base64 图片走同源的 Anthropic /v1/messages 端点
+        WADiagLog(@"多模态路由: Anthropic /v1/messages base64 图片");
+        [self postAnthropicMessages:payload systemPrompt:sys maxTokens:cfg.maxTokens completion:^(NSString *reply, NSError *error) {
+            if (!error && reply.length) {
+                if (completion) completion(reply, nil);
+                return;
+            }
+            WADiagLog(@"Anthropic 多模态失败(%@)，改用 OpenAI 兼容多模态重试", error.localizedDescription ?: @"空回复");
+            [self postMessages:payload systemPrompt:sys maxTokens:cfg.maxTokens completion:^(NSString *reply2, NSError *error2) {
+                if (error2 && (error2.code == 400 || error2.code == 415 || error2.code == 422)) {
+                    WADiagLog(@"多模态请求被拒(HTTP %ld)，降级纯文本重试: %@", (long)error2.code, error2.localizedDescription);
+                    [self sendPlainFallbackFromMessages:messages systemPrompt:sys maxTokens:cfg.maxTokens expected:expected isVideo:isVideo completion:completion];
+                    return;
+                }
+                if (completion) completion(reply2, error2);
+            }];
+        }];
+        return;
+    }
     [self postMessages:payload systemPrompt:sys maxTokens:cfg.maxTokens completion:^(NSString *reply, NSError *error) {
         if (error && (error.code == 400 || error.code == 415 || error.code == 422)) {
             // 服务端不接受多模态内容/格式时，降级成纯文本占位重试，保证至少有回复
             WADiagLog(@"多模态请求被拒(HTTP %ld)，降级纯文本重试: %@", (long)error.code, error.localizedDescription);
-            NSMutableArray *plain = [NSMutableArray arrayWithArray:messages];
-            NSDictionary *last = plain.lastObject;
-            if (last && [last[@"content"] isKindOfClass:[NSArray class]]) {
-                [plain removeLastObject];
-                NSString *fb = expected.length ? expected : (isVideo ? @"[对方发来一段视频]" : @"[对方发来一张图片]");
-                [plain addObject:@{@"role": @"user", @"content": fb}];
-            }
-            NSMutableArray *payload2 = [NSMutableArray arrayWithObject:@{@"role": @"system", @"content": sys}];
-            [payload2 addObjectsFromArray:plain];
-            [self postMessages:payload2 systemPrompt:sys maxTokens:cfg.maxTokens completion:completion];
+            [self sendPlainFallbackFromMessages:messages systemPrompt:sys maxTokens:cfg.maxTokens expected:expected isVideo:isVideo completion:completion];
             return;
         }
         if (completion) completion(reply, error);
