@@ -324,20 +324,23 @@ static void WAInstallChatInfoHooks(void) {
             SEL sel = NSSelectorFromString(selName);
             if (!WAHasOwnMethod(cls, sel)) continue;
             Method m = class_getInstanceMethod(cls, sel);
+            const char *enc = method_getTypeEncoding(m);
+            if (!enc || strncmp(enc, "v@:", 3) != 0) continue;
             IMP orig = method_getImplementation(m);
             if (!orig || orig == (IMP)WAAddSectionIMP) continue;
             NSString *key = [NSString stringWithFormat:@"%@|%@", name, selName];
             gOrigSectionMethods[key] = [NSValue valueWithPointer:orig];
-            class_replaceMethod(cls, sel, (IMP)WAAddSectionIMP, method_getTypeEncoding(m));
+            class_replaceMethod(cls, sel, (IMP)WAAddSectionIMP, enc);
             installed++;
             WADiagLog(@"hook 聊天详情 section 方法: %@ %@", name, selName);
         }
         if (WAHasOwnMethod(cls, reloadSel) && class_getInstanceVariable(cls, "m_tableViewInfo")) {
             Method m = class_getInstanceMethod(cls, reloadSel);
+            const char *enc = method_getTypeEncoding(m);
             IMP orig = method_getImplementation(m);
-            if (orig && orig != (IMP)WAChatInfoReloadIMP) {
+            if (enc && strncmp(enc, "v@:", 3) == 0 && orig && orig != (IMP)WAChatInfoReloadIMP) {
                 gOrigReloads[name] = [NSValue valueWithPointer:orig];
-                class_replaceMethod(cls, reloadSel, (IMP)WAChatInfoReloadIMP, method_getTypeEncoding(m));
+                class_replaceMethod(cls, reloadSel, (IMP)WAChatInfoReloadIMP, enc);
                 WADiagLog(@"hook 聊天详情 reloadTableData: %@", name);
             }
         }
