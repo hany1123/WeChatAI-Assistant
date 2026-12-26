@@ -40,7 +40,7 @@ REQUIRED = [
     b'MainSessionMgr', b'favoriteTopTarget', b'onNeedReload',
     'MMNewSessionMgr'.encode('utf-16-le'),
     '记住最近聊天会话'.encode('utf-16-le'), '当前聊天探测'.encode('utf-16-le'),
-    'WeChatAI.lastChatSession'.encode('utf-16-le'), '还没有进入过聊天'.encode('utf-16-le'),
+    b'WeChatAI.lastChatSession', '还没有进入过聊天'.encode('utf-16-le'),
     '密友·会话数组'.encode('utf-16-le'), '密友·置顶会话'.encode('utf-16-le'),
     '密友·已请求刷新会话列表'.encode('utf-16-le'),
     'AI'.encode('utf-16-le'), 'API'.encode('utf-16-le'), '人设'.encode('utf-16-le'),
