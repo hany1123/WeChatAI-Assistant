@@ -72,6 +72,8 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
         NSString *text = m.text.length ? m.text : @"";
         if ([text isEqualToString:@"[图片]"]) {
             text = m.isSelf ? @"[我发了一张图片]" : @"[对方发来一张图片]";
+        } else if ([text isEqualToString:@"[视频]"]) {
+            text = m.isSelf ? @"[我发了一段视频]" : @"[对方发来一段视频]";
         }
         if (m.isSelf) {
             [arr addObject:@{@"role": @"assistant", @"content": text}];
@@ -121,6 +123,10 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     body[@"temperature"] = @(cfg.temperature);
     body[@"max_tokens"] = @(MAX(64, maxTokens));
     body[@"stream"] = @NO;
+    if ([self isDotsEndpoint]) {
+        // 关闭深度思考：聊天场景更快、避免 token 全花在 reasoning 上导致 content 为空
+        body[@"chat_template_kwargs"] = @{@"enable_thinking": @NO};
+    }
 
     NSDate *start = [NSDate date];
     WADiagLog(@"API 请求开始(第%ld次): %@ model=%@", (long)attempt, [self endpointURL], body[@"model"]);
@@ -137,6 +143,8 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     if (cfg.apiKey.length) {
         [req setValue:[NSString stringWithFormat:@"Bearer %@", cfg.apiKey] forHTTPHeaderField:@"Authorization"];
+        // Dots API 文档要求 api-key 请求头；同时保留 Authorization 以兼容 OpenAI 风格网关
+        [req setValue:cfg.apiKey forHTTPHeaderField:@"api-key"];
     }
     req.HTTPBody = json;
 
@@ -271,6 +279,30 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     return extra;
 }
 
+- (NSString *)videoDataURIForPath:(NSString *)path {
+    if (!path.length) return nil;
+    NSDictionary *attr = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil];
+    long long size = [[attr objectForKey:NSFileSize] longLongValue];
+    if (size <= 0) return nil;
+    if (size > 6LL * 1024 * 1024) {
+        WADiagLog(@"视频文件过大(%.1fMB > 6MB)，跳过 base64 上传", size / 1048576.0);
+        return nil;
+    }
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data.length) return nil;
+    NSString *ext = path.pathExtension.lowercaseString ?: @"";
+    NSString *mime = [ext isEqualToString:@"mov"] ? @"video/quicktime" : @"video/mp4";
+    WADiagLog(@"视频编码: %@ -> %@ %luKB", path.lastPathComponent, mime, (unsigned long)(data.length / 1024));
+    return [NSString stringWithFormat:@"data:%@;base64,%@", mime, [data base64EncodedStringWithOptions:0]];
+}
+
+// 是否为 Dots（小红书 Dots Studio）接口：文档要求 api-key 头、内容支持 video_url、可用 chat_template_kwargs.enable_thinking 关闭深度思考
+- (BOOL)isDotsEndpoint {
+    NSString *u = [self endpointURL].lowercaseString;
+    if ([u containsString:@"askdiandian"] || [u containsString:@"dots.ai"]) return YES;
+    return [WAConfig.shared.model.lowercaseString containsString:@"dots"];
+}
+
 - (void)chatForSession:(NSString *)session
              onMessage:(WAMessage *)trigger
             completion:(void (^)(NSString *reply, NSError *error))completion {
@@ -289,19 +321,34 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     WAConfig *cfg = WAConfig.shared;
     NSInteger limit = MAX(4, cfg.historyMaxMessages);
     NSMutableArray *messages = [self messagesForSession:session limit:limit];
-    WADiagLog(@"buildChatRequest: %@ 上下文=%lu 条", session, (unsigned long)messages.count);
-    // 确保触发消息一定在末尾（历史缓冲可能尚未落盘该条）；图片消息若拿到本地文件则附带原图给多模态模型
-    BOOL isImageTrigger = trigger && trigger.messageType == 3;
-    NSString *dataURI = nil;
-    if (isImageTrigger && cfg.visionEnabled && trigger.imagePath.length) {
-        dataURI = [self imageDataURIForPath:trigger.imagePath];
-        if (!dataURI.length) WADiagLog(@"图片触发: 读取/编码失败 path=%@", trigger.imagePath.lastPathComponent);
+    WADiagLog(@"buildChatRequest: %@ 上下文=%lu 条 (triggerType=%u)", session, (unsigned long)messages.count, trigger ? trigger.messageType : 0);
+    BOOL isImage = trigger && trigger.messageType == 3;
+    BOOL isVideo = trigger && trigger.messageType == 43;
+    BOOL isMedia = isImage || isVideo;
+    NSString *imageDataURI = nil;
+    NSString *videoDataURI = nil;
+    BOOL mediaAttached = NO;
+    if (isImage && cfg.visionEnabled && trigger.imagePath.length) {
+        imageDataURI = [self imageDataURIForPath:trigger.imagePath];
+        if (!imageDataURI.length) WADiagLog(@"图片触发: 读取/编码失败 path=%@", trigger.imagePath.lastPathComponent);
     }
+    if (isVideo && cfg.visionEnabled) {
+        if (trigger.videoPath.length) {
+            videoDataURI = [self videoDataURIForPath:trigger.videoPath];
+            if (!videoDataURI.length) WADiagLog(@"视频触发: 视频读取/编码失败或超出大小上限 path=%@", trigger.videoPath.lastPathComponent);
+        }
+        if (!videoDataURI.length && trigger.imagePath.length) {
+            // 视频过大或未落盘时，退化为发送视频封面/缩略图
+            imageDataURI = [self imageDataURIForPath:trigger.imagePath];
+            if (imageDataURI.length) WADiagLog(@"视频触发: 退化发送封面图 %@", trigger.imagePath.lastPathComponent);
+        }
+    }
+    NSString *expected = nil;
     if (trigger && trigger.text.length) {
-        NSString *placeholder = trigger.isSelf ? @"[我发了一张图片]" : @"[对方发来一张图片]";
-        NSString *expected = nil;
-        if (isImageTrigger) {
-            expected = placeholder;
+        if (isImage) {
+            expected = trigger.isSelf ? @"[我发了一张图片]" : @"[对方发来一张图片]";
+        } else if (isVideo) {
+            expected = trigger.isSelf ? @"[我发了一段视频]" : @"[对方发来一段视频]";
         } else if (trigger.isSelf) {
             expected = trigger.text;
         } else if ([session containsString:@"@chatroom"] && trigger.senderName.length) {
@@ -310,16 +357,29 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
             expected = trigger.text;
         }
         id content = expected;
-        if (isImageTrigger && dataURI.length && !trigger.isSelf) {
-            NSString *cap = expected;
-            if ([session containsString:@"@chatroom"] && trigger.senderName.length) {
-                cap = [NSString stringWithFormat:@"%@: %@", trigger.senderName, placeholder];
+        if (!trigger.isSelf) {
+            NSMutableArray *blocks = nil;
+            if (videoDataURI.length) {
+                blocks = [NSMutableArray array];
+                [blocks addObject:@{@"type": @"text", @"text": expected}];
+                [blocks addObject:@{@"type": @"video_url", @"video_url": @{@"url": videoDataURI}}];
+                mediaAttached = YES;
+                WADiagLog(@"视频触发: 已附带视频给模型 (约 %lu KB)", (unsigned long)(videoDataURI.length / 1365));
+            } else if (imageDataURI.length) {
+                blocks = [NSMutableArray array];
+                NSString *cap = expected;
+                if ([session containsString:@"@chatroom"] && trigger.senderName.length) {
+                    cap = [NSString stringWithFormat:@"%@: %@", trigger.senderName, expected];
+                }
+                [blocks addObject:@{@"type": @"text", @"text": cap}];
+                NSMutableDictionary *imgObj = [NSMutableDictionary dictionary];
+                imgObj[@"url"] = imageDataURI;
+                if ([self isDotsEndpoint]) imgObj[@"detail"] = @"medium";
+                [blocks addObject:@{@"type": @"image_url", @"image_url": imgObj}];
+                mediaAttached = YES;
+                if (!isVideo) WADiagLog(@"图片触发: 已附带图片给模型 (约 %lu KB)", (unsigned long)(imageDataURI.length / 1365));
             }
-            content = @[
-                @{@"type": @"text", @"text": cap},
-                @{@"type": @"image_url", @"image_url": @{@"url": dataURI}}
-            ];
-            WADiagLog(@"图片触发: 已附带图片给模型 (%lu KB 原始文件)", (unsigned long)(dataURI.length / 1365));
+            if (blocks.count) content = blocks;
         }
         NSString *role = trigger.isSelf ? @"assistant" : @"user";
         NSDictionary *lastObj = [messages.lastObject isKindOfClass:[NSDictionary class]] ? messages.lastObject : nil;
@@ -344,18 +404,46 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     if ([session containsString:@"@chatroom"]) {
         sys = [sys stringByAppendingString:@"\n当前为微信群聊，历史内容中的「昵称: 内容」表示对应成员发言，请结合多位成员的历史对话理解语境，用我的口吻接话。"];
     }
-    if (isImageTrigger) {
-        if (dataURI.length) {
-            sys = [sys stringByAppendingString:@"\n\n【提示】对方刚发来一张图片，图片已附在最后一条消息里。请直接看图理解内容，像真人一样自然回应（可以吐槽、评价、接话或按图里的内容回答），不要只说“收到图片”，不要提 AI。"];
+    if (isMedia) {
+        if (mediaAttached) {
+            if (isVideo) {
+                sys = [sys stringByAppendingString:@"\n\n【提示】对方刚发来一段视频，视频已附在最后一条消息里。请直接观看视频内容，像真人一样自然回应（可以聊画面/内容/情节），不要只说“收到视频”，不要提 AI。"];
+            } else {
+                sys = [sys stringByAppendingString:@"\n\n【提示】对方刚发来一张图片，图片已附在最后一条消息里。请直接看图理解内容，像真人一样自然回应（可以吐槽、评价、接话或按图里的内容回答），不要只说“收到图片”，不要提 AI。"];
+            }
+        } else if (isVideo) {
+            sys = [sys stringByAppendingString:@"\n\n【提示】对方刚发来一段视频，但你此刻看不到视频内容。请像真人一样自然接一句（比如让对方说说视频里有什么、或者直接接话），不要编造内容，也不要提 AI 或“无法识别视频”。"];
         } else {
             sys = [sys stringByAppendingString:@"\n\n【提示】对方刚发来一张图片，但你此刻看不到图片内容。请像真人一样自然接一句（比如让对方说说图里是什么、或者直接接话），不要编造图片内容，也不要提 AI 或“无法识别图片”。"];
         }
     }
-    WADiagLog(@"buildChatRequest: %@ 系统提示词+拟人块=%lu 字 图片=%@", session, (unsigned long)sys.length, dataURI.length ? @"已附带" : @"无");
+    WADiagLog(@"buildChatRequest: %@ 系统提示词+拟人块=%lu 字 媒体=%@", session, (unsigned long)sys.length, mediaAttached ? @"已附带" : @"无");
     NSMutableArray *payload = [NSMutableArray arrayWithObject:@{@"role": @"system", @"content": sys}];
     [payload addObjectsFromArray:messages];
     WA_LOG(@"会话 %@ 发送 %lu 条上下文", session, (unsigned long)(payload.count - 1));
-    [self postMessages:payload systemPrompt:sys maxTokens:cfg.maxTokens completion:completion];
+    if (!mediaAttached) {
+        [self postMessages:payload systemPrompt:sys maxTokens:cfg.maxTokens completion:completion];
+        return;
+    }
+    WADiagLog(@"多模态请求: 媒体大小 dataURI 图片=%lu KB 视频=%lu KB", (unsigned long)(imageDataURI.length / 1365), (unsigned long)(videoDataURI.length / 1365));
+    [self postMessages:payload systemPrompt:sys maxTokens:cfg.maxTokens completion:^(NSString *reply, NSError *error) {
+        if (error && (error.code == 400 || error.code == 415 || error.code == 422)) {
+            // 服务端不接受多模态内容/格式时，降级成纯文本占位重试，保证至少有回复
+            WADiagLog(@"多模态请求被拒(HTTP %ld)，降级纯文本重试: %@", (long)error.code, error.localizedDescription);
+            NSMutableArray *plain = [NSMutableArray arrayWithArray:messages];
+            NSDictionary *last = plain.lastObject;
+            if (last && [last[@"content"] isKindOfClass:[NSArray class]]) {
+                [plain removeLastObject];
+                NSString *fb = expected.length ? expected : (isVideo ? @"[对方发来一段视频]" : @"[对方发来一张图片]");
+                [plain addObject:@{@"role": @"user", @"content": fb}];
+            }
+            NSMutableArray *payload2 = [NSMutableArray arrayWithObject:@{@"role": @"system", @"content": sys}];
+            [payload2 addObjectsFromArray:plain];
+            [self postMessages:payload2 systemPrompt:sys maxTokens:cfg.maxTokens completion:completion];
+            return;
+        }
+        if (completion) completion(reply, error);
+    }];
 }
 
 // 主动发起话题：根据记忆与最近聊天生成一句自然开场

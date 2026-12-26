@@ -11,7 +11,8 @@
 @property (nonatomic, assign) long long svrID;
 @property (nonatomic, assign) unsigned int localID;
 @property (nonatomic, assign) unsigned int messageType;
-@property (nonatomic, copy) NSString *imagePath;   // 图片消息的本地文件路径（有则可用于识图）
+@property (nonatomic, copy) NSString *imagePath;   // 图片消息的本地文件路径（视频消息时为首帧/封面图路径）
+@property (nonatomic, copy) NSString *videoPath;   // 视频消息的本地文件路径
 - (NSDictionary *)toDict;
 + (instancetype)fromDict:(NSDictionary *)dict;
 @end

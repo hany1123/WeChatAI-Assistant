@@ -14,7 +14,8 @@
         @"svrID": @(self.svrID),
         @"localID": @(self.localID),
         @"messageType": @(self.messageType),
-        @"imagePath": self.imagePath ?: @""
+        @"imagePath": self.imagePath ?: @"",
+        @"videoPath": self.videoPath ?: @""
     };
 }
 + (instancetype)fromDict:(NSDictionary *)d {
@@ -32,6 +33,8 @@
     m.messageType = [d[@"messageType"] unsignedIntValue];
     NSString *ip = d[@"imagePath"];
     m.imagePath = [ip isKindOfClass:[NSString class]] ? ip : @"";
+    NSString *vp = d[@"videoPath"];
+    m.videoPath = [vp isKindOfClass:[NSString class]] ? vp : @"";
     return m;
 }
 @end
@@ -215,10 +218,11 @@
 - (WAMessage *)messageFromWrap:(id)wrap session:(NSString *)session {
     if (!wrap) return nil;
     unsigned int type = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue];
-    // 1=文本，3=图片；其余类型（语音/视频/表情/系统消息等）暂不处理
-    if (type != 1 && type != 3) return nil;
+    // 1=文本，3=图片，43=视频；其余类型（语音/表情/系统消息等）暂不处理
+    if (type != 1 && type != 3 && type != 43) return nil;
     NSString *content = WAStringOrEmpty([wrap valueForKey:@"m_nsContent"]);
     if (type == 3) content = @"[图片]";
+    if (type == 43) content = @"[视频]";
     if (!content.length) return nil;
     NSString *from = WAStringOrEmpty([wrap valueForKey:@"m_nsFromUsr"]);
     NSString *to = WAStringOrEmpty([wrap valueForKey:@"m_nsToUsr"]);
@@ -253,7 +257,58 @@
     m.isSelf = [from isEqualToString:selfId] || (to.length && ![to isEqualToString:selfId] && [from isEqualToString:session]);
     m.senderName = m.isSelf ? @"我" : [self displayNameForSender:sender];
     if (type == 3) m.imagePath = [self imagePathFromWrap:wrap];
+    if (type == 43) {
+        m.videoPath = [self videoPathFromWrap:wrap];
+        m.imagePath = [self imagePathFromWrap:wrap];   // 视频封面/缩略图（可能为 nil）
+    }
     return m;
+}
+
+// 从 CMessageWrap 解析视频本地路径：MMImgDataItem_Message.videoPath 优先，其次宿主 CMessageWrap 的视频路径方法
+- (NSString *)videoPathFromWrap:(id)wrap {
+    if (!wrap) return nil;
+    NSMutableArray<NSString *> *cands = [NSMutableArray array];
+    @try {
+        Class itemCls = objc_getClass("MMImgDataItem_Message");
+        if (itemCls) {
+            SEL initSel = sel_registerName("initWithMsgWrap:");
+            if ([itemCls instancesRespondToSelector:initSel]) {
+                id item = ((id (*)(id, SEL, id))objc_msgSend)([(id)itemCls alloc], initSel, wrap);
+                if (item) {
+                    const char *names[] = {"rawVideoPath", "videoPath"};
+                    for (int i = 0; i < 2; i++) {
+                        SEL s = sel_registerName(names[i]);
+                        if ([item respondsToSelector:s]) {
+                            id v = ((id (*)(id, SEL))objc_msgSend)(item, s);
+                            if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) [cands addObject:(NSString *)v];
+                        }
+                    }
+                }
+            }
+        }
+    } @catch (NSException *e) {
+        WADiagLog(@"视频路径解析(MMImgDataItem_Message)异常: %@", e.reason);
+    }
+    const char *wrapSels[] = {"getFormatVideoPath", "getTempVideoPath", "getRawFormatPath", "msgFilePath"};
+    for (int i = 0; i < 4; i++) {
+        @try {
+            SEL s = sel_registerName(wrapSels[i]);
+            if ([wrap respondsToSelector:s]) {
+                id v = ((id (*)(id, SEL))objc_msgSend)(wrap, s);
+                if ([v isKindOfClass:[NSString class]] && [(NSString *)v length]) [cands addObject:(NSString *)v];
+            }
+        } @catch (NSException *e) {}
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *p in cands) {
+        if (![p isKindOfClass:[NSString class]] || !p.length) continue;
+        if ([fm fileExistsAtPath:p]) {
+            NSDictionary *attr = [fm attributesOfItemAtPath:p error:nil];
+            if ([[attr objectForKey:NSFileSize] longLongValue] > 1000) return p;
+        }
+    }
+    if (cands.count) WADiagLog(@"视频文件不存在: %@", cands.firstObject);
+    return nil;
 }
 
 // 从 CMessageWrap 解析图片本地路径：优先 MMImgDataItem_Message（hdImagePath / imagePath），
