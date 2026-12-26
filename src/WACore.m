@@ -159,6 +159,7 @@ NSString *WAFindCurrentChatSession(void) {
 @interface WACore ()
 @property (nonatomic, strong) NSMutableSet<NSString *> *inFlight;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *lastReplyAt;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *handledMsgKeys;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *lastSummaryAt;
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *recentOutgoing;
 @end
@@ -176,6 +177,7 @@ NSString *WAFindCurrentChatSession(void) {
     if (self = [super init]) {
         _inFlight = [NSMutableSet set];
         _lastReplyAt = [NSMutableDictionary dictionary];
+        _handledMsgKeys = [NSMutableDictionary dictionary];
         _lastSummaryAt = [NSMutableDictionary dictionary];
         _recentOutgoing = [NSMutableArray array];
     }
@@ -203,6 +205,14 @@ NSString *WAFindCurrentChatSession(void) {
             [WASettingsUI showFloatingButtonIfNeeded];
         });
     }
+}
+
+- (NSString *)messageKeyForMessage:(WAMessage *)m session:(NSString *)session {
+    if (!m || !session.length) return nil;
+    if (m.svrID > 0) return [NSString stringWithFormat:@"%@#s%lld", session, m.svrID];
+    if (m.localID > 0) return [NSString stringWithFormat:@"%@#l%u#%@", session, m.localID, m.senderId ?: @""];
+    return [NSString stringWithFormat:@"%@#t%.0f#%lu#%@", session, m.timestamp,
+            (unsigned long)m.text.length, m.senderId ?: @""];
 }
 
 - (NSString *)resolveSessionFromHint:(NSString *)hint wrap:(id)wrap isSelf:(BOOL)isSelf {
@@ -259,8 +269,42 @@ NSString *WAFindCurrentChatSession(void) {
             }
         }
     }
+    if (m.isSelf || m.isAI) {
+        [WAHistory.shared appendMessage:m];
+        return;
+    }
+    // 消息级去重：同一消息可能经 AsyncOnAddMsg / AsyncOnAddMsgForSession 多次回调；
+    // 以 (session + svrID/localID/时间戳) 为键去重，替代原先"整会话 8 秒冷却"，
+    // 这样用户连续发不同消息都能逐条回复，而不是只回第一条。
+    {
+        NSString *mk = [self messageKeyForMessage:m session:session];
+        if (mk.length) {
+            NSDate *now = [NSDate date];
+            NSTimeInterval window = MAX(cfg.cooldownSeconds, 15.0);
+            BOOL dup = NO;
+            @synchronized (self.handledMsgKeys) {
+                NSDate *seen = self.handledMsgKeys[mk];
+                if (seen && -[seen timeIntervalSinceNow] < window) {
+                    dup = YES;
+                } else {
+                    self.handledMsgKeys[mk] = now;
+                    if (self.handledMsgKeys.count > 300) {
+                        NSMutableArray *stale = [NSMutableArray array];
+                        for (NSString *k in self.handledMsgKeys) {
+                            NSDate *d = self.handledMsgKeys[k];
+                            if (-[d timeIntervalSinceNow] > 300) [stale addObject:k];
+                        }
+                        [self.handledMsgKeys removeObjectsForKeys:stale];
+                    }
+                }
+            }
+            if (dup) {
+                WADiagLog(@"跳过: 同一消息重复回调 %@", session);
+                return;
+            }
+        }
+    }
     [WAHistory.shared appendMessage:m];
-    if (m.isSelf || m.isAI) return;
 
     BOOL isGroup = [session containsString:@"@chatroom"];
 
@@ -320,11 +364,6 @@ NSString *WAFindCurrentChatSession(void) {
     @synchronized (self.inFlight) {
         if ([self.inFlight containsObject:session]) {
             WADiagLog(@"跳过: 上一条回复仍在处理 %@", session);
-            return;
-        }
-        NSDate *last = self.lastReplyAt[session];
-        if (last && -[last timeIntervalSinceNow] < cfg.cooldownSeconds) {
-            WADiagLog(@"跳过: 冷却中(%.1fs内不重复回复) %@", cfg.cooldownSeconds, session);
             return;
         }
         [self.inFlight addObject:session];
@@ -484,9 +523,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.7.5", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.7.5");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.7.5");
+            (mgr, regSel, @"WeChat AI 助手", @"1.7.6", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.7.6");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.7.6");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -507,7 +546,7 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.7.5（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.7.6（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
         WAInstallCrashLogger();
         WADiagLog(@"崩溃取证已启用: diag=%@", WADiagFilePath());

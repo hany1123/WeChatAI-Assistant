@@ -172,7 +172,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     self.titles = @[@"总开关与 API", @"自动回复", @"人设", @"历史与聊天总结", @"工具与会话", @"密友与隐藏会话"];
     self.rows = @[
         @[@"启用插件", @"API 地址 (Base URL)", @"API Key", @"模型名称", @"温度", @"最大 Token", @"请求超时(秒)", @"测试 API 连通性"],
-        @[@"启用自动回复", @"允许群聊回复", @"群聊仅 @我 时回复", @"回复延迟(秒)", @"冷却时间(秒)", @"回复最大长度", @"自动回复生效范围", @"已开启 AI 的会话", @"触发关键词"],
+        @[@"启用自动回复", @"允许群聊回复", @"群聊仅 @我 时回复", @"回复延迟(秒)", @"重复消息去重(秒)", @"回复最大长度", @"自动回复生效范围", @"已开启 AI 的会话", @"触发关键词"],
         @[@"当前人设", @"编辑全局人设", @"新增自定义人设", @"管理自定义人设"],
         @[@"上下文历史条数", @"从微信补拉历史", @"启用聊天总结", @"总结触发词", @"总结条数", @"总结不发到群内", @"总结提示词"],
         @[@"添加当前聊天到白名单", @"导入当前聊天历史", @"立即总结当前聊天", @"清空当前聊天历史", @"导出配置 JSON", @"重新加载配置文件", @"查看诊断日志"],
@@ -444,7 +444,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
             } break;
             case 3: { editNumber(@"回复延迟(秒)", c.replyDelaySeconds, ^(double v){ c.replyDelaySeconds = MAX(0, v); });
             } break;
-            case 4: { editNumber(@"冷却时间(秒)", c.cooldownSeconds, ^(double v){ c.cooldownSeconds = MAX(0, v); });
+            case 4: { editNumber(@"重复消息去重(秒)", c.cooldownSeconds, ^(double v){ c.cooldownSeconds = MAX(0, v); });
             } break;
             case 5: { editNumber(@"回复最大长度", c.replyMaxLength, ^(double v){ c.replyMaxLength = (NSInteger)MAX(0, v); });
             } break;
