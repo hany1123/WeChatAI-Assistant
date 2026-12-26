@@ -25,7 +25,7 @@ REQUIRED = [
     '内置回复人设'.encode('utf-16-le'), '全能嘴替'.encode('utf-16-le'), '主动发起话题'.encode('utf-16-le'),
     '文件传输助手测试'.encode('utf-16-le'), '记忆已更新'.encode('utf-16-le'), '风格学习完成'.encode('utf-16-le'),
     '图片触发: 已附带图片给模型'.encode('utf-16-le'), '图片编码: '.encode('utf-16-le'), '捕获我发送的'.encode('utf-16-le'),
-    '视频触发: 已附带视频给模型'.encode('utf-16-le'), , '视频编码: '.encode('utf-16-le'),
+    '视频触发: 已附带视频给模型'.encode('utf-16-le'), '视频编码: '.encode('utf-16-le'),
     '图片路径换用同目录文件'.encode('utf-16-le'), '图片缓存: '.encode('utf-16-le'),
     '人设选择'.encode('utf-16-le'), '记忆与拟人'.encode('utf-16-le'), '主动聊天'.encode('utf-16-le'),
     b'TopSessionByName:', b'vaultHiddenSessions', b'vaultFavoriteSessions',
