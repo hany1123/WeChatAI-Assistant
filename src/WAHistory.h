@@ -26,4 +26,6 @@
 - (NSArray<NSString *> *)knownSessions;
 - (NSString *)selfWxid;
 - (WAMessage *)messageFromWrap:(id)wrap session:(NSString *)session;
+- (NSString *)realImagePathFromWrap:(id)wrap;   // 只找真实图片文件，不含缩略图缓存
+- (NSString *)realVideoPathFromWrap:(id)wrap;
 @end

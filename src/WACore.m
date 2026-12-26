@@ -222,6 +222,8 @@ NSString *WAFindCurrentChatSession(void) {
 @property (nonatomic, strong) NSMutableSet<NSString *> *inFlight;
 - (void)processIncomingMessage:(WAMessage *)m session:(NSString *)session wrap:(id)wrap;
 - (void)handleFileHelperTestText:(NSString *)text;
+- (void)deliverFileHelperMedia:(WAMessage *)msg wrap:(id)wrap attempt:(NSInteger)attempt delay:(NSTimeInterval)delay;
+- (BOOL)isRealMediaFilePath:(NSString *)path;
 - (void)startProactiveTimer;
 - (void)checkProactiveTopics;
 - (void)generateProactiveForSession:(NSString *)session;
@@ -324,6 +326,53 @@ NSString *WAFindCurrentChatSession(void) {
     return [content containsString:@"@我"] || [content containsString:@"@所有人"];
 }
 
+- (BOOL)isRealMediaFilePath:(NSString *)path {
+    if (!path.length) return NO;
+    if ([path rangeOfString:@"/cacheimg/"].location != NSNotFound) return NO;
+    NSDictionary *attr = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil];
+    if (!attr) return NO;
+    return [[attr objectForKey:NSFileSize] longLongValue] > 100;
+}
+
+- (void)deliverFileHelperMedia:(WAMessage *)msg wrap:(id)wrap attempt:(NSInteger)attempt delay:(NSTimeInterval)delay {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        @try {
+            BOOL isVideo = (msg.messageType == 43);
+            // 每次都重新查找真实文件：刚发送的图片/视频可能还没写完磁盘
+            if (isVideo) {
+                NSString *vp = [WAHistory.shared realVideoPathFromWrap:wrap];
+                if (vp.length && ![vp isEqualToString:msg.videoPath]) {
+                    msg.videoPath = vp;
+                    if (attempt > 0) WADiagLog(@"文件传输助手测试: 第%ld次重试找到视频=%@", (long)attempt, vp.lastPathComponent);
+                }
+            } else {
+                NSString *ip = [WAHistory.shared realImagePathFromWrap:wrap];
+                if (ip.length && ![ip isEqualToString:msg.imagePath]) {
+                    msg.imagePath = ip;
+                    if (attempt > 0) WADiagLog(@"文件传输助手测试: 第%ld次重试找到原图=%@", (long)attempt, ip.lastPathComponent);
+                }
+            }
+            BOOL gotReal = isVideo ? [self isRealMediaFilePath:msg.videoPath] : [self isRealMediaFilePath:msg.imagePath];
+            if (!gotReal && attempt < 2) {
+                NSTimeInterval next = (attempt == 0) ? 1.2 : 2.2;
+                WADiagLog(@"文件传输助手测试: %@尚未落盘，%.1fs 后重试(第%ld次)", isVideo ? @"视频" : @"原图", next, (long)attempt + 1);
+                [self deliverFileHelperMedia:msg wrap:wrap attempt:attempt + 1 delay:next];
+                return;
+            }
+            if (isVideo) {
+                WADiagLog(@"文件传输助手测试: 视频本地路径=%@ 封面=%@",
+                          msg.videoPath.length ? msg.videoPath.lastPathComponent : @"(未找到)",
+                          msg.imagePath.length ? msg.imagePath.lastPathComponent : @"(未找到)");
+            } else {
+                WADiagLog(@"文件传输助手测试: 图片本地路径=%@", msg.imagePath.length ? msg.imagePath.lastPathComponent : @"(未找到)");
+            }
+            [self processIncomingMessage:msg session:@"filehelper" wrap:nil];
+        } @catch (NSException *e) {
+            WADiagLog(@"文件传输助手媒体测试处理异常: %@", e.reason);
+        }
+    });
+}
+
 - (void)handleIncomingWrap:(id)wrap sessionHint:(NSString *)sessionHint isOutgoingHook:(BOOL)isOutgoingHook {
     if (!wrap) return;
     WAConfig *cfg = WAConfig.shared;
@@ -356,17 +405,8 @@ NSString *WAFindCurrentChatSession(void) {
         mediaMsg.messageType = type;
         mediaMsg.imagePath = m.imagePath;
         mediaMsg.videoPath = m.videoPath;
-        if (isVideo) {
-            WADiagLog(@"文件传输助手测试: 视频本地路径=%@ 封面=%@",
-                      m.videoPath.length ? m.videoPath.lastPathComponent : @"(未找到)",
-                      m.imagePath.length ? m.imagePath.lastPathComponent : @"(未找到)");
-        } else {
-            WADiagLog(@"文件传输助手测试: 图片本地路径=%@", m.imagePath.length ? m.imagePath.lastPathComponent : @"(未找到)");
-        }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            @try { [self processIncomingMessage:mediaMsg session:@"filehelper" wrap:nil]; }
-            @catch (NSException *e) { WADiagLog(@"文件传输助手媒体测试处理异常: %@", e.reason); }
-        });
+        // 真实图片/视频可能延迟落盘：0.8s 后检查，未找到则重试最多 2 次（累计约 4.2s），期间优先用真实文件替换缩略图
+        [self deliverFileHelperMedia:mediaMsg wrap:wrap attempt:0 delay:0.8];
         return;
     }
 
@@ -781,9 +821,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.8.6", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.8.6");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.8.6");
+            (mgr, regSel, @"WeChat AI 助手", @"1.8.7", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.8.7");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.8.7");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -804,7 +844,7 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.8.6（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.8.7（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
         WAInstallCrashLogger();
         WADiagLog(@"崩溃取证已启用: diag=%@", WADiagFilePath());

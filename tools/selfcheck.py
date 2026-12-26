@@ -22,7 +22,7 @@ needles = ['AsyncOnAddMsg:MsgWrap:', 'AddMsg:MsgWrap:',            'ChatRoomInfo
            '人设选择', '记忆与拟人', '主动聊天', '长回复分行发送', '学习我的说话风格',
            '内置回复人设', '文件传输助手测试', 'WAMemory', 'FormTextMsg:withText:',
            '主动发起话题', 'triggerProactiveForSession:', 'completeWithSystemPrompt:', '补拉本机历史已禁用', '模型返回内容为空',
-           '多条气泡', '风格学习完成']
+           '多条气泡', '风格学习完成', 'realImagePathFromWrap:', 'realVideoPathFromWrap:', '尚未落盘', '缩略图数据无法解码']
 
 all_text = ''
 problems = []

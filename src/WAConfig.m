@@ -300,14 +300,9 @@ static NSString * const kWADefaultSummaryPrompt =
             }
             self.perSessionPersona = m;
         }
-        if ([persona[@"presets"] isKindOfClass:[NSArray class]]) {
-            NSMutableArray *arr = [NSMutableArray array];
-            for (id x in persona[@"presets"]) {
-                WAPersona *p = [WAPersona fromDict:x];
-                if (p) [arr addObject:p];
-            }
-            if (arr.count) self.presets = arr;
-        }
+        // 内置人设始终以当前版本为准：旧版 config.json 里可能存着早期 5 个旧预设，
+        // 若沿用会导致新版内置的「锤子助手」人设列表不出现；自定义人设仍从 custom 读取。
+        self.presets = [self defaultPresets];
         if ([persona[@"custom"] isKindOfClass:[NSArray class]]) {
             NSMutableArray *arr = [NSMutableArray array];
             for (id x in persona[@"custom"]) {
@@ -316,6 +311,9 @@ static NSString * const kWADefaultSummaryPrompt =
             }
             self.customPersonas = arr;
         }
+    }
+    if (![self personaWithId:self.currentPersonaId]) {
+        self.currentPersonaId = @"natural";
     }
     NSDictionary *summary = root[@"summary"];
     if ([summary isKindOfClass:[NSDictionary class]]) {
