@@ -14,6 +14,14 @@ static IMP gOrigChatViewDidLayout = NULL;
 
 #pragma mark - 目标
 
+@interface WAChatBarButton ()
++ (NSString *)sessionForController:(id)vc;
++ (void)applyStyle:(UIButton *)btn on:(BOOL)on;
++ (void)attachToController:(id)vc;
++ (void)toggleForController:(id)vc;
+@end
+
+
 @interface WAChatBarTarget : NSObject
 + (instancetype)shared;
 - (void)onTapAI:(UIButton *)btn;
@@ -31,13 +39,6 @@ static IMP gOrigChatViewDidLayout = NULL;
     if (!vc) return;
     [WAChatBarButton toggleForController:vc];
 }
-@end
-
-@interface WAChatBarButton ()
-+ (NSString *)sessionForController:(id)vc;
-+ (void)applyStyle:(UIButton *)btn on:(BOOL)on;
-+ (void)attachToController:(id)vc;
-+ (void)toggleForController:(id)vc;
 @end
 
 @implementation WAChatBarButton
