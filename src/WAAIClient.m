@@ -446,13 +446,29 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
             [extra appendFormat:@"\n\n【你记得的长期记忆（自然运用，不要逐条复述）】\n%@", mem];
         }
     }
-    [extra appendString:@"\n\n【像真人发微信（最重要）】"];
-    [extra appendString:@"\n- 你就是用户本人在手机上打字，不是助手：回复要短，通常 3~20 字、一两句就够，绝对不要长篇大论。"];
-    [extra appendString:@"\n- 只接对方最新这一句，顺着聊；不总结、不分析、不列点、不说教、不解释你在干什么、不主动给一堆建议。"];
-    [extra appendString:@"\n- 严禁这些 AI 腔：“作为AI”“我理解你的感受”“我明白”“当然可以”“确实”“总的来说”“首先/其次”“希望对你有帮助”“如果你需要随时告诉我”“听起来你…”“这很有趣”“值得注意的是”。"];
-    [extra appendString:@"\n- 少用完整书面句：能省就省，“嗯”“啊？”“行”“哈哈”“真的假的”“别急”“咋了”“我去”这种自然反应比完整句子更像人。"];
-    [extra appendString:@"\n- 可以有情绪、有态度、偶尔吐槽或反问，但别每句都问；不要刻意讨好，不要每句都加表情。"];
-    [extra appendString:@"\n- 对方发图/视频时，先结合前面的聊天想清楚他为什么发（回应你之前的话、证明、分享、求助、吐槽…），直接接那个意图，不要描述画面。"];
+    // 把最近已发过的回复列出来，明确禁止再说，专治换着花样复读
+    if (cfg.styleMimicEnabled) {
+        NSArray<WAMessage *> *recent = [WAHistory.shared recentMessagesForSession:session limit:10];
+        NSMutableArray<NSString *> *recentAi = [NSMutableArray array];
+        for (NSInteger i = (NSInteger)recent.count - 1; i >= 0 && recentAi.count < 3; i--) {
+            WAMessage *m = recent[(NSUInteger)i];
+            if (!m.isSelf) continue;
+            NSString *t = [m.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (t.length < 2 || [t hasPrefix:@"["] || [recentAi containsObject:t]) continue;
+            [recentAi addObject:t];
+        }
+        if (recentAi.count) {
+            [extra appendString:@"\n\n【你最近已经说过的原话（这次绝对不要重复，也不要换个说法说同一个意思）】"];
+            for (NSString *t in recentAi) [extra appendFormat:@"\n· %@", t];
+        }
+    }
+    [extra appendString:@"\n\n【最后提醒·按这个执行】"];
+    [extra appendString:@"\n- 你就是本人在回微信：这次只发一句话，最多 15 个字，超过就是错的。"];
+    [extra appendString:@"\n- 不解释不总结不分点，不反问结尾，不每句加表情（最多 1 个），不堆感叹号/波浪号。"];
+    [extra appendString:@"\n- 严禁这些 AI 腔：“作为AI”“我理解你”“我明白”“当然可以”“确实”“总的来说”“首先/其次”“希望对你有帮助”“如果你需要随时告诉我”“听起来你…”“这很有趣”“值得注意的是”。"];
+    [extra appendString:@"\n- 严禁假装发图/发文件：不要输出“[我发了一张图片]”“[我发了一段视频]”这类占位；你发不了图片，被要求发图就直说发不了，或直接回答对方的问题。"];
+    [extra appendString:@"\n- 少用完整书面句，能省就省：嗯、啊？、行、哈哈、真的假的、咋了、我去、服了，比长句更像人。"];
+    [extra appendString:@"\n- 对方发图/视频时，先结合前面聊天想清楚他为什么发（回应你之前的话、证明、分享、求助、吐槽…），直接接那个意图，不要描述画面。"];
     [extra appendString:@"\n- 绝对不要复读自己之前说过的话或句式；每一轮都要针对对方最新一句给出新的说法。"];
     return extra;
 }
@@ -481,6 +497,77 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     return [WAConfig.shared.model.lowercaseString containsString:@"dots"];
 }
 
+- (BOOL)isEmojiSequence:(NSString *)seq {
+    if (!seq.length) return NO;
+    NSData *d = [seq dataUsingEncoding:NSUTF32LittleEndianStringEncoding];
+    if (d.length < 4) return NO;
+    uint32_t cp = 0;
+    [d getBytes:&cp length:4];
+    if ((cp >= 0x1F000 && cp <= 0x1FAFF) || (cp >= 0x2600 && cp <= 0x27BF) || (cp >= 0x2B00 && cp <= 0x2BFF)) return YES;
+    return NO;
+}
+
+// 回复后处理：去 Markdown/换行、压重复标点、最多留 1 个表情、硬性截短到 45 字以内（优先在句末标点断）
+- (NSString *)shortenReply:(NSString *)text {
+    if (!text.length) return text;
+    NSString *s = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    s = [s stringByReplacingOccurrencesOfString:@"**" withString:@""];
+    s = [s stringByReplacingOccurrencesOfString:@"__" withString:@""];
+    s = [s stringByReplacingOccurrencesOfString:@"`" withString:@""];
+    s = [s stringByReplacingOccurrencesOfString:@"#" withString:@""];
+    s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@""];
+    s = [s stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+    NSArray<NSArray<NSString *> *> *pairs = @[@[@"！！", @"！"], @[@"？？", @"？"], @[@"。。", @"。"], @[@"，，", @"，"], @[@"~~~~", @"~"], @[@"~~", @"~"], @[@"!!", @"!"], @[@"??", @"?"]];
+    for (NSInteger k = 0; k < 3; k++) {
+        for (NSArray<NSString *> *pr in pairs) s = [s stringByReplacingOccurrencesOfString:pr[0] withString:pr[1]];
+    }
+    NSMutableString *out = [NSMutableString string];
+    NSInteger emojiCount = 0;
+    NSUInteger i = 0;
+    while (i < s.length) {
+        NSRange cr = [s rangeOfComposedCharacterSequenceAtIndex:i];
+        NSString *seq = [s substringWithRange:cr];
+        if ([self isEmojiSequence:seq]) {
+            if (emojiCount < 1) { [out appendString:seq]; emojiCount++; }
+        } else if (![seq isEqualToString:@"\uFE0F"] && ![seq isEqualToString:@"\u200D"]) {
+            [out appendString:seq];
+        }
+        i = cr.location + cr.length;
+    }
+    s = [out stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    static const NSUInteger kMaxLen = 45;
+    if (s.length > kMaxLen) {
+        NSCharacterSet *stops = [NSCharacterSet characterSetWithCharactersInString:@"。！？!?~—…"];
+        NSUInteger cut = 0;
+        NSUInteger idx = 0;
+        while (idx < s.length && idx <= kMaxLen + 4) {
+            NSRange cr = [s rangeOfComposedCharacterSequenceAtIndex:idx];
+            NSString *seq = [s substringWithRange:cr];
+            unichar c0 = seq.length ? [seq characterAtIndex:0] : 0;
+            if (c0 && [stops characterIsMember:c0]) {
+                NSUInteger end = cr.location + cr.length;
+                if (idx >= 6) { cut = end; if (cut >= 20) break; }
+            }
+            idx = cr.location + cr.length;
+        }
+        if (cut > 0 && cut <= kMaxLen + 6) {
+            s = [s substringToIndex:cut];
+        } else {
+            NSMutableString *t = [NSMutableString string];
+            NSUInteger p = 0;
+            while (p < s.length) {
+                NSRange cr = [s rangeOfComposedCharacterSequenceAtIndex:p];
+                if (t.length + cr.length > kMaxLen) break;
+                [t appendString:[s substringWithRange:cr]];
+                p = cr.location + cr.length;
+            }
+            s = t;
+        }
+        s = [s stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"，,、；;：: "]];
+    }
+    return s;
+}
+
 - (void)chatForSession:(NSString *)session
              onMessage:(WAMessage *)trigger
             completion:(void (^)(NSString *reply, NSError *error))completion {
@@ -490,7 +577,13 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     WADiagLog(@"chatForSession: %@ 缓存历史=%lu 条", session, (unsigned long)hist.count);
     // 注：不再调用宿主 CMessageMgr -GetMsgByCreateTime:... 补拉历史（8.0.75 上该接口从插件调用必崩，见 v1.8.1 崩溃栈），
     // 上下文只使用插件自身持久化的历史，随聊天逐步累积。
-    [self buildChatRequestForSession:session trigger:trigger completion:completion];
+    [self buildChatRequestForSession:session trigger:trigger completion:^(NSString *reply, NSError *error) {
+        NSString *out = (error || !reply.length) ? reply : [self shortenReply:reply];
+        if (out && reply && out.length != reply.length) {
+            WADiagLog(@"回复长度治理: %lu -> %lu 字", (unsigned long)reply.length, (unsigned long)out.length);
+        }
+        if (completion) completion(out, error);
+    }];
 }
 
 - (void)buildChatRequestForSession:(NSString *)session
