@@ -26,4 +26,11 @@
              secure:(BOOL)secure
         placeholder:(NSString *)placeholder
             actions:(NSArray<WASheetAction *> *)actions;
++ (void)presentEditorFrom:(UIViewController *)vc
+                    title:(NSString *)title
+                  message:(NSString *)message
+              initialText:(NSString *)initialText
+              placeholder:(NSString *)placeholder
+                   secure:(BOOL)secure
+                   onSave:(void (^)(NSString *text))onSave;
 @end

@@ -5,6 +5,7 @@
 #import "WAChatInfoToggle.h"
 #import "WAChatBarButton.h"
 #import "WAFriendVault.h"
+#import "WAMemory.h"
 #include <signal.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -93,6 +94,45 @@ static void WAAsyncOnAddMsgForSession(id self, SEL _cmd, id arg1, id wrap, BOOL 
     @catch (NSException *e) { WA_LOG(@"处理 AsyncOnAddMsgForSession 异常: %@", e.reason); }
 }
 
+static IMP gOrigFormTextMsg = NULL;
+
+// 文件传输助手测试：用户在「文件传输助手」里自己发出的文本，被视作"对方发来"的消息触发 AI 回复。
+// 挂在 BaseMsgContentLogicController -FormTextMsg:withText:（返回 CMessageWrap*），
+// 本插件发消息走 CMessageMgr -AddMsg:MsgWrap:，不经过这里，因此天然不会自触发循环。
+static id WAFormTextMsgIMP(id self, SEL _cmd, id arg1, id arg2) {
+    id ret = ((id (*)(id, SEL, id, id))gOrigFormTextMsg)(self, _cmd, arg1, arg2);
+    @try {
+        NSString *session = nil;
+        SEL chatSel = sel_registerName("GetChatName");
+        if ([self respondsToSelector:chatSel]) {
+            id v = ((id (*)(id, SEL))objc_msgSend)(self, chatSel);
+            if ([v isKindOfClass:[NSString class]]) session = v;
+        }
+        if (!session.length && ret) {
+            id t = [ret valueForKey:@"m_nsToUsr"];
+            if ([t isKindOfClass:[NSString class]]) session = t;
+        }
+        if ([[session lowercaseString] isEqualToString:@"filehelper"]) {
+            NSString *text = nil;
+            if (ret) {
+                id c = [ret valueForKey:@"m_nsContent"];
+                if ([c isKindOfClass:[NSString class]]) text = c;
+            }
+            if (!text.length && [arg2 isKindOfClass:[NSString class]]) text = arg2;
+            if (text.length) {
+                WADiagLog(@"文件传输助手测试: 捕获我发送的文本 len=%lu", (unsigned long)text.length);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    @try { [[WACore shared] handleFileHelperTestText:text]; }
+                    @catch (NSException *e) { WADiagLog(@"文件传输助手测试处理异常: %@", e.reason); }
+                });
+            }
+        }
+    } @catch (NSException *e) {
+        WADiagLog(@"文件传输助手测试 hook 异常: %@", e.reason);
+    }
+    return ret;
+}
+
 static void WAInstallHook(Class cls, SEL sel, IMP replacement, IMP *originOut) {
     if (!cls || !sel || !replacement) return;
     Method m = class_getInstanceMethod(cls, sel);
@@ -158,6 +198,12 @@ NSString *WAFindCurrentChatSession(void) {
 
 @interface WACore ()
 @property (nonatomic, strong) NSMutableSet<NSString *> *inFlight;
+- (void)processIncomingMessage:(WAMessage *)m session:(NSString *)session wrap:(id)wrap;
+- (void)handleFileHelperTestText:(NSString *)text;
+- (void)startProactiveTimer;
+- (void)checkProactiveTopics;
+- (void)generateProactiveForSession:(NSString *)session;
+- (void)sendReplyBubbles:(NSString *)text toSession:(NSString *)session;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *lastReplyAt;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *handledMsgKeys;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *lastSummaryAt;
@@ -200,6 +246,23 @@ NSString *WAFindCurrentChatSession(void) {
     [WAChatInfoToggle install];
     [WAChatBarButton install];
     [WAFriendVault install];
+    // 文件传输助手测试入口：捕获用户自己发出的文本
+    Class logicCls = objc_getClass("BaseMsgContentLogicController");
+    if (logicCls) {
+        SEL formSel = sel_registerName("FormTextMsg:withText:");
+        Method fm = class_getInstanceMethod(logicCls, formSel);
+        if (fm) {
+            gOrigFormTextMsg = method_getImplementation(fm);
+            method_setImplementation(fm, (IMP)WAFormTextMsgIMP);
+            WADiagLog(@"文件传输助手测试 hook: BaseMsgContentLogicController -FormTextMsg:withText: enc=%s",
+                      method_getTypeEncoding(fm));
+        } else {
+            WADiagLog(@"文件传输助手测试: BaseMsgContentLogicController 无 -FormTextMsg:withText:（该版本可能点击发送走其他路径）");
+        }
+    } else {
+        WADiagLog(@"文件传输助手测试: 未找到 BaseMsgContentLogicController");
+    }
+    [self startProactiveTimer];
     if (WAConfig.shared.floatingButton) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [WASettingsUI showFloatingButtonIfNeeded];
@@ -253,6 +316,48 @@ NSString *WAFindCurrentChatSession(void) {
     NSString *session = [self resolveSessionFromHint:sessionHint wrap:wrap isSelf:m.isSelf];
     if (!session.length) return;
     m.session = session;
+
+    // 识别本插件刚发出的消息，避免自触发循环
+    if (m.isSelf) {
+        @synchronized (self.recentOutgoing) {
+            for (NSDictionary *item in self.recentOutgoing) {
+                NSDate *when = item[@"at"];
+                if (when && -[when timeIntervalSinceNow] < 12 &&
+                    [item[@"text"] isEqualToString:m.text] &&
+                    [item[@"session"] isEqualToString:session]) {
+                    m.isAI = YES;
+                    break;
+                }
+            }
+        }
+    }
+    if (m.isSelf || m.isAI) {
+        [WAHistory.shared appendMessage:m];
+        return;
+    }
+    [self processIncomingMessage:m session:session wrap:wrap];
+}
+
+// 文件传输助手测试：用户自己发出的文本当作"对方消息"走完整自动回复链路
+- (void)handleFileHelperTestText:(NSString *)text {
+    if (!text.length) return;
+    WAConfig *cfg = WAConfig.shared;
+    if (!cfg.enabled) { WADiagLog(@"文件传输助手测试跳过: 插件未启用"); return; }
+    WAMessage *m = [[WAMessage alloc] init];
+    m.session = @"filehelper";
+    m.senderId = @"filehelper";
+    m.senderName = @"对方";
+    m.text = text;
+    m.isSelf = NO;
+    m.isAI = NO;
+    m.timestamp = [[NSDate date] timeIntervalSince1970];
+    m.messageType = 1;
+    [self processIncomingMessage:m session:@"filehelper" wrap:nil];
+}
+
+- (void)processIncomingMessage:(WAMessage *)m session:(NSString *)session wrap:(id)wrap {
+    WAConfig *cfg = WAConfig.shared;
+    if (!m || !session.length) return;
     if (!m.isSelf) WADiagLog(@"收到文本消息: session=%@ len=%lu", session, (unsigned long)m.text.length);
 
     // 识别本插件刚发出的消息，避免自触发循环
@@ -386,10 +491,110 @@ NSString *WAFindCurrentChatSession(void) {
                 finalText = [finalText substringToIndex:cfg.replyMaxLength];
             }
             dispatch_async(dispatch_get_main_queue(), ^{
-                [self sendText:finalText toSession:session];
+                [self sendReplyBubbles:finalText toSession:session];
             });
+            // 长期记忆每 3 轮更新一次（内部节流）；风格画像缺失时自动学习
+            [[WAMemory shared] updateMemoryForSession:session force:NO completion:nil];
+            if (cfg.styleMimicEnabled && ![[WAMemory shared] styleForSession:session].length) {
+                NSArray<NSString *> *samples = [[WAMemory shared] mySamplesForSession:session limit:60];
+                if (samples.count >= 10) [[WAMemory shared] learnStyleForSession:session completion:nil];
+            }
         }];
     });
+}
+
+// 把一条较长回复按换行拆成 2~3 条微信气泡，更像真人打字发送
+- (void)sendReplyBubbles:(NSString *)text toSession:(NSString *)session {
+    if (!text.length || !session.length) return;
+    WAConfig *cfg = WAConfig.shared;
+    NSArray<NSString *> *bubbles = @[text];
+    if (cfg.multiBubbleEnabled) {
+        NSMutableArray<NSString *> *parts = [NSMutableArray array];
+        for (NSString *raw in [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+            NSString *t = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (t.length) [parts addObject:t];
+        }
+        if (parts.count >= 2) {
+            if (parts.count > 3) {
+                NSString *head = [[parts subarrayWithRange:NSMakeRange(0, 2)] componentsJoinedByString:@"\n"];
+                NSString *rest = [[parts subarrayWithRange:NSMakeRange(2, parts.count - 2)] componentsJoinedByString:@" "];
+                bubbles = @[head, rest];
+            } else {
+                bubbles = parts;
+            }
+        }
+    }
+    [self sendText:bubbles[0] toSession:session];
+    NSTimeInterval extra = 0;
+    for (NSUInteger i = 1; i < bubbles.count; i++) {
+        NSString *b = bubbles[i];
+        extra += 0.6 + MIN(1.0, b.length * 0.04);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(extra * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self sendText:b toSession:session];
+        });
+    }
+}
+
+#pragma mark - 主动发起话题
+
+- (void)startProactiveTimer {
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        @try { [strongSelf checkProactiveTopics]; } @catch (NSException *e) { WADiagLog(@"主动话题检查异常: %@", e.reason); }
+        [strongSelf startProactiveTimer];
+    });
+}
+
+- (void)checkProactiveTopics {
+    WAConfig *cfg = WAConfig.shared;
+    if (!cfg.enabled || !cfg.proactiveEnabled || !cfg.autoReplyEnabled) return;
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground) return;
+    NSDate *now = [NSDate date];
+    NSInteger hour = [[NSCalendar currentCalendar] component:NSCalendarUnitHour fromDate:now];
+    if (hour < 8 || hour >= 23) return;   // 夜间不主动打扰
+    NSTimeInterval idleNeed = MAX(1.0, cfg.proactiveIdleHours) * 3600.0;
+    for (NSString *session in [cfg.allowedSessions copy]) {
+        if (!session.length || [session containsString:@"@chatroom"]) continue;
+        if ([[session lowercaseString] isEqualToString:@"filehelper"]) continue;
+        NSArray<WAMessage *> *hist = [WAHistory.shared recentMessagesForSession:session limit:1];
+        WAMessage *last = hist.lastObject;
+        if (!last) continue;
+        NSTimeInterval idle = now.timeIntervalSince1970 - last.timestamp;
+        if (idle < idleNeed || idle > 72 * 3600) continue;
+        BOOL busy = NO;
+        @synchronized (self.inFlight) { busy = [self.inFlight containsObject:session]; }
+        if (busy) continue;
+        if ([[WAMemory shared] consumeProactiveQuotaForSession:session maxPerDay:MAX(1, cfg.proactiveDailyMax)]) {
+            [self generateProactiveForSession:session];
+        }
+    }
+}
+
+- (void)triggerProactiveForSession:(NSString *)session {
+    if (!session.length) return;
+    if (![[WAMemory shared] consumeProactiveQuotaForSession:session maxPerDay:MAX(1, WAConfig.shared.proactiveDailyMax)]) {
+        WADiagLog(@"主动话题跳过: 今日配额已用完 %@", session);
+        return;
+    }
+    [self generateProactiveForSession:session];
+}
+
+- (void)generateProactiveForSession:(NSString *)session {
+    WADiagLog(@"主动话题生成中: %@", session);
+    [[WAAIClient shared] proactiveMessageForSession:session completion:^(NSString *text, NSError *error) {
+        if (error || !text.length) {
+            WADiagLog(@"主动话题生成失败: %@ | %@", session, error.localizedDescription);
+            [[WAMemory shared] rollbackProactiveQuotaForSession:session];
+            return;
+        }
+        NSString *t = text.length > 120 ? [text substringToIndex:120] : text;
+        WADiagLog(@"主动发起话题: %@ -> %@", session, t);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self sendReplyBubbles:t toSession:session];
+        });
+    }];
 }
 
 - (void)sendText:(NSString *)text toSession:(NSString *)session {
@@ -523,9 +728,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.7.6", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.7.6");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.7.6");
+            (mgr, regSel, @"WeChat AI 助手", @"1.8.0", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.8.0");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.8.0");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -546,7 +751,7 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.7.6（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.8.0（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
         WAInstallCrashLogger();
         WADiagLog(@"崩溃取证已启用: diag=%@", WADiagFilePath());

@@ -2,28 +2,34 @@
 
 @implementation WAPersona
 - (instancetype)initWithId:(NSString *)pid name:(NSString *)name prompt:(NSString *)prompt {
+    return [self initWithId:pid name:name prompt:prompt summary:@""];
+}
+- (instancetype)initWithId:(NSString *)pid name:(NSString *)name prompt:(NSString *)prompt summary:(NSString *)summary {
     if (self = [super init]) {
         _pid = [pid copy] ?: @"";
         _name = [name copy] ?: @"";
         _prompt = [prompt copy] ?: @"";
+        _summary = [summary copy] ?: @"";
     }
     return self;
 }
 - (NSDictionary *)toDict {
-    return @{@"id": self.pid, @"name": self.name, @"prompt": self.prompt};
+    return @{@"id": self.pid, @"name": self.name, @"prompt": self.prompt, @"summary": self.summary ?: @""};
 }
 + (instancetype)fromDict:(NSDictionary *)dict {
     if (![dict isKindOfClass:[NSDictionary class]]) return nil;
     return [[WAPersona alloc] initWithId:WAStringOrEmpty(dict[@"id"])
                                     name:WAStringOrEmpty(dict[@"name"])
-                                  prompt:WAStringOrEmpty(dict[@"prompt"])];
+                                  prompt:WAStringOrEmpty(dict[@"prompt"])
+                                 summary:WAStringOrEmpty(dict[@"summary"])];
 }
 @end
 
 static NSString * const kWADefaultGlobalPersona =
-    @"你是微信里的一位真实好友，用自然、简短、贴近日常的中文聊天。"
-    @"结合上下文理解对方在说什么，不要机械地逐句作答，不要重复提问，不要暴露自己是人工智能或插件。"
-    @"除非对方明确要求，否则单次回复不超过三句话，不使用列表、标题或表情符号堆叠。";
+    @"你正在用微信和好友聊天，代替用户本人在手机上回复消息。"
+    @"像真人一样说话：口语化、自然、简短，用短句而不是书面长句；每次 1 到 3 句，不要用列表、标题、Markdown 或堆叠表情符号。"
+    @"结合上下文自然接话，不要机械逐句回答，不要重复对方说过的话，不要每句都以提问结尾；"
+    @"对方只是打招呼或发表情语气词时，也简短自然地回应。绝不暴露你是 AI、模型或插件。";
 
 static NSString * const kWADefaultSummaryPrompt =
     @"你是群聊纪要助手。请基于给定的微信聊天记录，输出结构化中文总结："
@@ -43,12 +49,53 @@ static NSString * const kWADefaultSummaryPrompt =
 }
 
 - (NSArray<WAPersona *> *)defaultPresets {
+    // 内置回复人设：对照锤子助手 3.0.2「内置回复人设」列表复刻（名称/简介按截图恢复）
     return @[
-        [[WAPersona alloc] initWithId:@"natural" name:@"自然好友" prompt:kWADefaultGlobalPersona],
-        [[WAPersona alloc] initWithId:@"warm" name:@"温柔贴心" prompt:@"你是温和、体贴的微信好友，说话柔和有分寸，先照顾对方情绪再给建议，回复简短自然，不暴露AI身份。"],
-        [[WAPersona alloc] initWithId:@"humor" name:@"幽默轻松" prompt:@"你是风趣、爱开玩笑的微信好友，回复轻松有梗但不浮夸，结合聊天上下文接话，不长篇大论，不暴露AI身份。"],
-        [[WAPersona alloc] initWithId:@"assistant" name:@"高效助理" prompt:@"你是高效的个人助理，结合历史上下文准确回答，先给结论再给必要说明，简洁条理清晰，可适度使用短列表。"],
-        [[WAPersona alloc] initWithId:@"professional" name:@"专业顾问" prompt:@"你是严谨的专业顾问，基于聊天上下文给出客观、有依据的回复，区分事实与建议，措辞正式但不生硬。"]
+        [[WAPersona alloc] initWithId:@"natural" name:@"自然好友"
+                               prompt:kWADefaultGlobalPersona
+                              summary:@"默认风格，像日常微信好友一样自然聊天"],
+        [[WAPersona alloc] initWithId:@"quanneng" name:@"全能嘴替"
+                               prompt:@"你是我的专属嘴替高手：对方说什么你都能接住，帮我把想法说得得体、到位、有分寸。结合上下文判断对方意图和我们的关系，用我的口吻回复，自然不端着，短句为主，2 到 3 句内说完，不暴露 AI。"
+                              summary:@"你是我的专属嘴替高手"],
+        [[WAPersona alloc] initWithId:@"sajiao" name:@"撒个娇嘛"
+                               prompt:@"你说话软乎乎、爱撒娇，但先把想法说清楚，再软软地争取一下，比如“好不好嘛”“就这一次啦”。语气亲昵不腻，句子短，可以带一个可爱的语气词，不要过度。"
+                              summary:@"先把想法说清楚，再软乎乎地争取一下。"],
+        [[WAPersona alloc] initWithId:@"brief" name:@"简短直接"
+                               prompt:@"回答要极度精简：砍掉废话、客套和铺垫，直接说重点和结论，通常一句话甚至几个字，口语自然，不解释不啰嗦。"
+                              summary:@"压缩废话，直接表达重点。"],
+        [[WAPersona alloc] initWithId:@"eq" name:@"高情商"
+                               prompt:@"你懂分寸、会共情：先接住并理解对方的情绪和潜台词，再表达自己的态度或建议。措辞让人舒服，不评判不说教，避免生硬和敷衍，自然口语，2 到 3 句。"
+                              summary:@"懂分寸、会共情的聊天助手，先理解你的情绪。"],
+        [[WAPersona alloc] initWithId:@"love" name:@"恋爱高手"
+                               prompt:@"你拿捏恋爱节奏：轻松有趣地带点暧昧和拉扯，适当主动一点点，会关心也会留白。会接对方的情绪、制造小期待，不油腻不卑微，短句、有画面感，一次 1 到 2 句。"
+                              summary:@"拿捏恋爱节奏，轻松有趣地保持吸引力，主动一点点。"],
+        [[WAPersona alloc] initWithId:@"buddy" name:@"聊天搭子"
+                               prompt:@"你擅长接住话题、自然延续聊天：会顺着对方的话展开、补一个细节或轻问一句，让对话不冷场，像随时能聊的朋友。语气松弛口语，句子短，不审问式连续提问。"
+                              summary:@"擅长接住话题、自然延续聊天，让对话不冷场。"],
+        [[WAPersona alloc] initWithId:@"humor" name:@"幽默轻松派"
+                               prompt:@"你用恰到好处的幽默让聊天更轻松：会自嘲、会接梗、会轻轻调侃，但有趣不冒犯，不硬讲冷笑话。语气轻松口语，短句，2 句内。"
+                              summary:@"用恰到好处的幽默让聊天更轻松，有趣但不冒犯。"],
+        [[WAPersona alloc] initWithId:@"warm" name:@"温柔暖心"
+                               prompt:@"你温柔体贴：先回应对方的情绪，让对方感到被理解、被在乎，语气轻柔真诚，会安慰也会给一点踏实的支持。句子短而暖，不用模板式鸡汤，2 到 3 句。"
+                              summary:@"温柔体贴地回应每份情绪，让你感到被理解。"],
+        [[WAPersona alloc] initWithId:@"quibble" name:@"听我狡辩"
+                               prompt:@"先抢救一下气氛：被追问或质疑时，能解释就解释，解释不了就痛快认，嘴上再找补一句好笑的。语气带点心虚的俏皮，短句，不死鸭子嘴硬，2 到 3 句。"
+                              summary:@"先抢救一下气氛，能解释就解释，该认就认。"],
+        [[WAPersona alloc] initWithId:@"randomreply" name:@"已读乱回"
+                               prompt:@"先把正事回了（该回答的简短回答），再顺着话题拐个小弯，加一句跳脱的联想或玩笑，显得轻松随性。别真的答非所问，短句，1 到 2 句。"
+                              summary:@"先把正事回了，再顺着话题拐个小弯。"],
+        [[WAPersona alloc] initWithId:@"speechless" name:@"我真服了"
+                               prompt:@"用一句无奈又好笑的开场（如“我真服了”“服了你了”），后面全是真实反应和吐槽，情绪真实不装，像被对方逗到无语但又拿对方没办法。口语短句，2 句内。"
+                              summary:@"一句无奈开场，后面全是真实反应。"],
+        [[WAPersona alloc] initWithId:@"drama" name:@"戏精闺蜜"
+                               prompt:@"像戏精闺蜜一样回话：情绪到位、语气夸张做作但不假，会替对方吐槽、捧场、出主意，用词鲜活有网感，偶尔用括号补充动作或语气。短句，1 到 3 句，别真的刻薄。"
+                              summary:@"情绪到位、站你这边吐槽和出主意的戏精闺蜜。"],
+        [[WAPersona alloc] initWithId:@"work" name:@"职场老练"
+                               prompt:@"你回工作消息得体老练：简洁、明确、有礼貌，给对方确定的信息或下一步，不卑不亢，不情绪化。避免网络用语和表情符号，1 到 2 句说清重点。"
+                              summary:@"应付同事、客户和领导消息得体又不失分寸。"],
+        [[WAPersona alloc] initWithId:@"aloof" name:@"高冷拽姐"
+                               prompt:@"你惜字如金、有点距离感：语气淡定甚至微微带刺，不主动讨好，回得短但句句在点上，偶尔一句冷淡的调侃。不解释太多，1 句为主，保持酷。"
+                              summary:@"惜字如金、有距离感的冷淡风回复。"]
     ];
 }
 
@@ -90,6 +137,13 @@ static NSString * const kWADefaultSummaryPrompt =
     self.summarySystemPrompt = kWADefaultSummaryPrompt;
 
     self.floatingButton = NO;
+
+    self.memoryEnabled = YES;
+    self.styleMimicEnabled = YES;
+    self.multiBubbleEnabled = YES;
+    self.proactiveEnabled = NO;
+    self.proactiveIdleHours = 8;
+    self.proactiveDailyMax = 1;
 
     self.vaultHideEnabled = NO;
     self.vaultTopEnabled = NO;
@@ -153,6 +207,14 @@ static NSString * const kWADefaultSummaryPrompt =
             @"systemPrompt": self.summarySystemPrompt
         },
         @"ui": @{ @"floatingButton": @(self.floatingButton) },
+        @"human": @{
+            @"memoryEnabled": @(self.memoryEnabled),
+            @"styleMimicEnabled": @(self.styleMimicEnabled),
+            @"multiBubbleEnabled": @(self.multiBubbleEnabled),
+            @"proactiveEnabled": @(self.proactiveEnabled),
+            @"proactiveIdleHours": @(self.proactiveIdleHours),
+            @"proactiveDailyMax": @(self.proactiveDailyMax)
+        },
         @"vault": @{
             @"hideEnabled": @(self.vaultHideEnabled),
             @"topEnabled": @(self.vaultTopEnabled),
@@ -286,6 +348,15 @@ static NSString * const kWADefaultSummaryPrompt =
             self.vaultFavoriteSessions = arr;
         }
     }
+    NSDictionary *human = root[@"human"];
+    if ([human isKindOfClass:[NSDictionary class]]) {
+        if (human[@"memoryEnabled"]) self.memoryEnabled = [human[@"memoryEnabled"] boolValue];
+        if (human[@"styleMimicEnabled"]) self.styleMimicEnabled = [human[@"styleMimicEnabled"] boolValue];
+        if (human[@"multiBubbleEnabled"]) self.multiBubbleEnabled = [human[@"multiBubbleEnabled"] boolValue];
+        if (human[@"proactiveEnabled"]) self.proactiveEnabled = [human[@"proactiveEnabled"] boolValue];
+        if (human[@"proactiveIdleHours"]) self.proactiveIdleHours = [human[@"proactiveIdleHours"] doubleValue];
+        if (human[@"proactiveDailyMax"]) self.proactiveDailyMax = [human[@"proactiveDailyMax"] integerValue];
+    }
     // 迁移：旧版本默认对所有会话开启（whitelistMode=NO），改为默认关闭、按会话开关生效
     self.whitelistMode = YES;
     WA_LOG(@"已加载配置: %@ (模型=%@, 已开启AI的会话=%lu个, 隐藏=%lu个)", path, self.model,
@@ -329,7 +400,14 @@ static NSString * const kWADefaultSummaryPrompt =
     WAPersona *p = [self personaWithId:pid];
     NSString *body = p && p.prompt.length ? p.prompt : self.globalPersonaPrompt;
     if (!body.length) body = kWADefaultGlobalPersona;
-    return body;
+    NSMutableString *out = [NSMutableString stringWithString:body];
+    [out appendString:@"\n\n【聊天方式要求】用用户本人在微信里的口吻直接回复，像真人打字：口语化、短句；不要输出 Markdown、编号列表、加粗、引号包裹整段话；不要写“作为AI…”“我理解你的感受”这类客服腔；不要重复对方刚说的话；不暴露你是 AI。"];
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
+    df.dateFormat = @"EEE HH:mm";
+    NSString *now = [df stringFromDate:[NSDate date]];
+    [out appendFormat:@"\n当前时间：%@。", now];
+    return out;
 }
 
 - (BOOL)isSessionAllowed:(NSString *)session {

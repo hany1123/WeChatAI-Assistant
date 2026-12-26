@@ -12,14 +12,18 @@ needles = ['AsyncOnAddMsg:MsgWrap:', 'AddMsg:MsgWrap:', 'GetMsgByCreateTime:From
            'switchCellForSel:target:title:on:', 'reloadProfileTableData', 'm_tableViewInfo',
            'WCTableViewSectionManager', 'sectionInfoDefaut', 'WCTableViewCellManager',
            'getAllSections', 'waToggleAIAssistant:', 'm_chatRoomContact',
-           'UISheetPresentationController', 'UIBlurEffectStyleSystemThickMaterial',
-           'UIAccessibilityIsReduceMotionEnabled', 'UIViewPropertyAnimator', 'UIFontMetrics',
+           'UISheetPresentationController', 'keyboardLayoutGuide',
+           'UIAccessibilityIsReduceMotionEnabled', 'UIFontMetrics',
            'chat/completions', 'constructor', 'WADiagLog', 'whitelistMode',
            'AI 助手', 'API Key', '人设', '聊天总结', '测试 API 连通性', '启用 AI 助手',
            '自动回复生效范围', '查看诊断日志', 'BaseMsgContentViewController', 'WAChatBarButton', '聊天页 AI 按钮切换', '自动回复默认关闭',
            'WAFriendVault', 'rebuildMainSessions',
            'updateMainSessionList', 'TopSessionByName:', '聊天详情注入结果',
-           '密友与隐藏会话', '启用会话隐藏', '隐藏当前聊天', '恢复全部隐藏会话']
+           '密友与隐藏会话', '启用会话隐藏', '隐藏当前聊天', '恢复全部隐藏会话',
+           '人设选择', '记忆与拟人', '主动聊天', '长回复分行发送', '学习我的说话风格',
+           '内置回复人设', '文件传输助手测试', 'WAMemory', 'FormTextMsg:withText:',
+           '主动发起话题', 'triggerProactiveForSession:', 'completeWithSystemPrompt:',
+           '多条气泡', '风格学习完成']
 
 all_text = ''
 problems = []

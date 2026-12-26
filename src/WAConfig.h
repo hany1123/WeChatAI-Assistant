@@ -4,7 +4,9 @@
 @property (nonatomic, copy) NSString *pid;
 @property (nonatomic, copy) NSString *name;
 @property (nonatomic, copy) NSString *prompt;
+@property (nonatomic, copy) NSString *summary;   // 列表页一句话说明（锤子助手风格）
 - (instancetype)initWithId:(NSString *)pid name:(NSString *)name prompt:(NSString *)prompt;
+- (instancetype)initWithId:(NSString *)pid name:(NSString *)name prompt:(NSString *)prompt summary:(NSString *)summary;
 - (NSDictionary *)toDict;
 + (instancetype)fromDict:(NSDictionary *)dict;
 @end
@@ -48,6 +50,14 @@
 @property (nonatomic, copy) NSString *summarySystemPrompt;
 
 @property (nonatomic, assign) BOOL floatingButton;
+
+// 拟人化 / 记忆 / 主动聊天（v1.8）
+@property (nonatomic, assign) BOOL memoryEnabled;          // 长期记忆（每会话自动总结对方信息）
+@property (nonatomic, assign) BOOL styleMimicEnabled;      // 模仿用户本人说话风格
+@property (nonatomic, assign) BOOL multiBubbleEnabled;     // 长回复按行拆成多条气泡发送
+@property (nonatomic, assign) BOOL proactiveEnabled;       // 主动发起话题
+@property (nonatomic, assign) double proactiveIdleHours;   // 会话静默多久后主动发起
+@property (nonatomic, assign) NSInteger proactiveDailyMax; // 每会话每天最多主动次数
 
 // 密友 / 隐藏会话（MiYou 密友功能安全子集）
 @property (nonatomic, assign) BOOL vaultHideEnabled;

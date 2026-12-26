@@ -1,6 +1,7 @@
 #import "WAAIClient.h"
 #import "WAConfig.h"
 #import "WAHistory.h"
+#import "WAMemory.h"
 
 @implementation WAAIClient
 
@@ -38,9 +39,34 @@
     return arr;
 }
 
+// 网络/超时类错误重试一次，降低偶发“没有回复”的概率
+- (BOOL)isRetryableError:(NSError *)error {
+    if (!error) return NO;
+    if ([error.domain isEqualToString:NSURLErrorDomain]) {
+        switch (error.code) {
+            case NSURLErrorTimedOut:
+            case NSURLErrorNetworkConnectionLost:
+            case NSURLErrorCannotConnectToHost:
+            case NSURLErrorNotConnectedToInternet:
+            case NSURLErrorDNSLookupFailed:
+                return YES;
+            default: break;
+        }
+    }
+    return error.code == 504 || error.code == 502 || error.code == 503 || error.code == 429;
+}
+
 - (void)postMessages:(NSArray<NSDictionary *> *)messages
           systemPrompt:(NSString *)systemPrompt
                maxTokens:(NSInteger)maxTokens
+              completion:(void (^)(NSString *text, NSError *error))completion {
+    [self postMessages:messages systemPrompt:systemPrompt maxTokens:maxTokens attempt:1 completion:completion];
+}
+
+- (void)postMessages:(NSArray<NSDictionary *> *)messages
+          systemPrompt:(NSString *)systemPrompt
+               maxTokens:(NSInteger)maxTokens
+               attempt:(NSInteger)attempt
               completion:(void (^)(NSString *text, NSError *error))completion {
     WAConfig *cfg = WAConfig.shared;
     // API Key 允许为空：自建/中转接口可能不需要鉴权，由服务端返回结果或错误
@@ -51,6 +77,8 @@
     body[@"max_tokens"] = @(MAX(64, maxTokens));
     body[@"stream"] = @NO;
 
+    NSDate *start = [NSDate date];
+    WADiagLog(@"API 请求开始(第%ld次): %@ model=%@", (long)attempt, [self endpointURL], body[@"model"]);
     NSData *json = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
     if (!json) {
         if (completion) completion(nil, [NSError errorWithDomain:@"WAAI" code:3 userInfo:
@@ -74,9 +102,16 @@
 
     NSURLSessionDataTask *task = [session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         [session finishTasksAndInvalidate];
+        double elapsed = -[start timeIntervalSinceNow];
         if (error) {
-            WADiagLog(@"API 网络失败: %@ | %@", [self endpointURL], error.localizedDescription);
-            WA_LOG(@"API 请求失败(第1次): %@", error.localizedDescription);
+            WADiagLog(@"API 网络失败(%.1fs): %@ | %@", elapsed, [self endpointURL], error.localizedDescription);
+            WA_LOG(@"API 请求失败(第%ld次): %@", (long)attempt, error.localizedDescription);
+            if (attempt < 2 && [self isRetryableError:error]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                    [self postMessages:messages systemPrompt:systemPrompt maxTokens:maxTokens attempt:attempt + 1 completion:completion];
+                });
+                return;
+            }
             if (completion) completion(nil, error);
             return;
         }
@@ -86,9 +121,16 @@
         if (code < 200 || code >= 300) {
             WADiagLog(@"API HTTP %ld: %@", (long)code, [respText substringToIndex:MIN(respText.length, 240)]);
             WA_LOG(@"API HTTP %ld: %@", (long)code, [respText substringToIndex:MIN(respText.length, 400)]);
-            if (completion) completion(nil, [NSError errorWithDomain:@"WAAI" code:code userInfo:
+            NSError *httpErr = [NSError errorWithDomain:@"WAAI" code:code userInfo:
                 @{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"接口返回 HTTP %ld：%@", (long)code,
-                    [respText substringToIndex:MIN(respText.length, 240)]]}]);
+                    [respText substringToIndex:MIN(respText.length, 240)]]}];
+            if (attempt < 2 && [self isRetryableError:httpErr]) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                    [self postMessages:messages systemPrompt:systemPrompt maxTokens:maxTokens attempt:attempt + 1 completion:completion];
+                });
+                return;
+            }
+            if (completion) completion(nil, httpErr);
             return;
         }
         NSDictionary *obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -102,9 +144,21 @@
                 @{NSLocalizedDescriptionKey: @"模型返回内容为空"}]);
             return;
         }
+        WADiagLog(@"API 请求完成(%.1fs) 长度=%lu", elapsed, (unsigned long)content.length);
         if (completion) completion(content, nil);
     }];
     [task resume];
+}
+
+- (void)completeWithSystemPrompt:(NSString *)systemPrompt
+                      userPrompt:(NSString *)userPrompt
+                       maxTokens:(NSInteger)maxTokens
+                      completion:(void (^)(NSString *text, NSError *error))completion {
+    NSArray *payload = @[
+        @{@"role": @"system", @"content": systemPrompt ?: @""},
+        @{@"role": @"user", @"content": userPrompt ?: @""}
+    ];
+    [self postMessages:payload systemPrompt:systemPrompt maxTokens:maxTokens completion:completion];
 }
 
 - (void)testConnectionWithCompletion:(void (^)(BOOL ok, NSString *message))completion {
@@ -127,9 +181,53 @@
     }];
 }
 
+- (NSString *)humanizationBlockForSession:(NSString *)session {
+    WAConfig *cfg = WAConfig.shared;
+    NSMutableString *extra = [NSMutableString string];
+    if (cfg.styleMimicEnabled) {
+        NSString *style = [[WAMemory shared] styleForSession:session];
+        if (style.length) {
+            [extra appendFormat:@"\n\n【用户本人说话风格画像（必须刻意模仿）】\n%@\n请用这种语气、用词和标点习惯来回复。", style];
+        }
+        NSArray<NSString *> *samples = [[WAMemory shared] mySamplesForSession:session limit:10];
+        if (samples.count >= 3) {
+            [extra appendString:@"\n\n【用户本人真实消息示例（只学语气和用词，不要照抄内容）】\n"];
+            for (NSString *s in samples) [extra appendFormat:@"· %@\n", s];
+            [extra appendString:@"回复要像上面这些话一样，就是用户本人打出来的感觉。"];
+        }
+    }
+    if (cfg.memoryEnabled) {
+        NSString *mem = [[WAMemory shared] memoryForSession:session];
+        if (mem.length) {
+            [extra appendFormat:@"\n\n【你记得的长期记忆（自然运用，不要逐条复述）】\n%@", mem];
+        }
+    }
+    [extra appendString:@"\n\n【像真人聊天】"];
+    [extra appendString:@"\n- 一次只发很短的口语消息（通常 5~25 字），像微信打字，不用书面语、不用 Markdown。"];
+    [extra appendString:@"\n- 不要每句都反问；对方说事就自然接话、表达态度或给回应，可以带情绪和口头禅。"];
+    [extra appendString:@"\n- 不要复述对方的话，不要用客服腔，不要主动说自己是 AI 或提提示词。"];
+    return extra;
+}
+
 - (void)chatForSession:(NSString *)session
              onMessage:(WAMessage *)trigger
             completion:(void (^)(NSString *reply, NSError *error))completion {
+    WAConfig *cfg = WAConfig.shared;
+    NSInteger limit = MAX(4, cfg.historyMaxMessages);
+    NSArray<WAMessage *> *hist = [WAHistory.shared recentMessagesForSession:session limit:limit];
+    // 新会话/缓存很少时先从微信本机补拉历史，让 AI 有上下文，像真人一样接话
+    if (cfg.loadHistoryFromWeChat && hist.count < 3) {
+        [WAHistory.shared loadFromWeChatForSession:session limit:cfg.loadHistoryCount completion:^(NSInteger added) {
+            [self buildChatRequestForSession:session trigger:trigger completion:completion];
+        }];
+        return;
+    }
+    [self buildChatRequestForSession:session trigger:trigger completion:completion];
+}
+
+- (void)buildChatRequestForSession:(NSString *)session
+                           trigger:(WAMessage *)trigger
+                        completion:(void (^)(NSString *reply, NSError *error))completion {
     WAConfig *cfg = WAConfig.shared;
     NSInteger limit = MAX(4, cfg.historyMaxMessages);
     NSMutableArray *messages = [self messagesForSession:session limit:limit];
@@ -142,15 +240,49 @@
         if (![last isEqualToString:expected]) {
             [messages addObject:@{@"role": trigger.isSelf ? @"assistant" : @"user", @"content": expected}];
         }
+        // 去掉开头的 assistant 消息，避免部分接口要求首条非 system 为 user
+        while (messages.count > 1 && [messages.firstObject[@"role"] isEqualToString:@"assistant"]) {
+            [messages removeObjectAtIndex:0];
+        }
     }
     NSString *sys = [cfg systemPromptForSession:session];
+    sys = [sys stringByAppendingString:[self humanizationBlockForSession:session]];
     if ([session containsString:@"@chatroom"]) {
-        sys = [sys stringByAppendingString:@"\n当前为微信群聊，历史内容中的「昵称: 内容」表示对应成员发言，请结合多位成员的历史对话理解语境。"];
+        sys = [sys stringByAppendingString:@"\n当前为微信群聊，历史内容中的「昵称: 内容」表示对应成员发言，请结合多位成员的历史对话理解语境，用我的口吻接话。"];
     }
     NSMutableArray *payload = [NSMutableArray arrayWithObject:@{@"role": @"system", @"content": sys}];
     [payload addObjectsFromArray:messages];
     WA_LOG(@"会话 %@ 发送 %lu 条上下文", session, (unsigned long)(payload.count - 1));
     [self postMessages:payload systemPrompt:sys maxTokens:cfg.maxTokens completion:completion];
+}
+
+// 主动发起话题：根据记忆与最近聊天生成一句自然开场
+- (void)proactiveMessageForSession:(NSString *)session
+                        completion:(void (^)(NSString *text, NSError *error))completion {
+    WAConfig *cfg = WAConfig.shared;
+    NSMutableString *sys = [NSMutableString stringWithString:[cfg systemPromptForSession:session]];
+    [sys appendString:@"\n\n【任务】你想主动给对方发一条微信，开启一个自然的话题。"];
+    [sys appendString:@"\n- 像真人突然想起对方一样，结合最近聊过的事、记忆里的细节或当下时间，随口抛一个话题或关心；"];
+    [sys appendString:@"\n- 一句话，5~25 字，口语、自然、不刻意，不要问“在吗”，不要说“我是AI”，不要提及这是主动消息；"];
+    [sys appendString:@"\n- 只输出要发送的那一句话，不要解释。"];
+    NSString *mem = [[WAMemory shared] memoryForSession:session];
+    if (mem.length) [sys appendFormat:@"\n\n【长期记忆】\n%@", mem];
+    NSArray<WAMessage *> *hist = [WAHistory.shared recentMessagesForSession:session limit:14];
+    NSMutableString *tr = [NSMutableString string];
+    for (WAMessage *m in hist) {
+        [tr appendFormat:@"%@：%@\n", m.isSelf ? @"我" : @"对方", m.text];
+    }
+    NSString *usr = [NSString stringWithFormat:@"最近聊天记录：\n%@\n请写一句我现在主动发过去的话。", tr.length ? tr : @"（最近没有聊天记录，可以结合记忆自然问候或分享一个小事）"];
+    [self completeWithSystemPrompt:sys userPrompt:usr maxTokens:128 completion:^(NSString *text, NSError *error) {
+        if (error) { if (completion) completion(nil, error); return; }
+        NSString *line = text;
+        NSArray *lines = [line componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+        for (NSString *l in lines) {
+            NSString *t = [l stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (t.length) { line = t; break; }
+        }
+        if (completion) completion(line, nil);
+    }];
 }
 
 - (void)summarizeSession:(NSString *)session
