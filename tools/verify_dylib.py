@@ -32,6 +32,7 @@ REQUIRED = [
     '尚未落盘'.encode('utf-16-le'), '刚写入磁盘'.encode('utf-16-le'), '图片解码失败'.encode('utf-16-le'),
     '多模态路由: Anthropic'.encode('utf-16-le'), 'Anthropic 多模态返回空文本'.encode('utf-16-le'),
     '绝对不要重复自己之前说过的话或句式'.encode('utf-16-le'),
+    '不要只做看图描述'.encode('utf-16-le'), '推断对方发这张图的目的'.encode('utf-16-le'), '推断对方发这段视频的目的'.encode('utf-16-le'),
     '人设选择'.encode('utf-16-le'), '记忆与拟人'.encode('utf-16-le'), '主动聊天'.encode('utf-16-le'),
     b'TopSessionByName:', b'vaultHiddenSessions', b'vaultFavoriteSessions',
     'AI'.encode('utf-16-le'), 'API'.encode('utf-16-le'), '人设'.encode('utf-16-le'),
