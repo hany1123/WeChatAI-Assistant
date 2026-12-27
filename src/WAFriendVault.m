@@ -471,13 +471,13 @@ static void WAReloadContactsIMP(id self, SEL _cmd) {
     // 通讯录隐藏：hook CContactMgr 所有可能返回联系人数组的列表方法
     Class cmCls = objc_getClass("CContactMgr");
     if (cmCls) {
+        // 只挂钩返回联系人数组（类型编码以 '@' 开头）的方法。
+        // 注意 getAllContactList:listType: / getAllContactNoExtInfoList:... 在 8.0.75/8.0.81
+        // 返回 BOOL（类型编码 B...），不是数组；按数组处理会把返回值 1 当对象解引用而闪退（v1.11.8）。
         const char *cmSels[] = {
             "getContactList:contactType:",
             "getContactList:contactType:needLoadExt:",
             "getContactListByTypeExt:listType:",
-            "getAllContactList:listType:",
-            "getAllContactNoExtInfoList:listType:",
-            "getAllContactNoExtInfoList:listType:typeExt:",
             "getCustAsstContactList"
         };
         int hookedCount = 0;
@@ -485,6 +485,11 @@ static void WAReloadContactsIMP(id self, SEL _cmd) {
             SEL cmSel = NSSelectorFromString([NSString stringWithUTF8String:cmSels[i]]);
             Method cm = class_getInstanceMethod(cmCls, cmSel);
             if (!cm) continue;
+            const char *enc = method_getTypeEncoding(cm);
+            if (!enc || enc[0] != '@') {
+                WADiagLog(@"密友·跳过 CContactMgr %s (返回类型 %s 非联系人数组)", cmSels[i], enc ?: "nil");
+                continue;
+            }
             IMP orig = method_getImplementation(cm);
             if (!orig || orig == (IMP)WAGenericContactListFilterIMP) continue;
             if (gWAContactListOrigCount < 16) {
@@ -493,7 +498,7 @@ static void WAReloadContactsIMP(id self, SEL _cmd) {
                 gWAContactListOrigCount++;
                 method_setImplementation(cm, (IMP)WAGenericContactListFilterIMP);
                 hookedCount++;
-                WADiagLog(@"密友·已 hook CContactMgr %s", cmSels[i]);
+                WADiagLog(@"密友·已 hook CContactMgr %s enc=%s", cmSels[i], enc);
             }
         }
         if (!hookedCount) {

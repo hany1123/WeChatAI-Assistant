@@ -15,7 +15,7 @@
 #import "WACore.h"
 #include <stdint.h>
 
-typedef void (*WAHandleInviteIMP)(id, SEL, id, uint64_t, uint64_t);
+typedef BOOL (*WAHandleInviteIMP)(id, SEL, id, uint64_t, uint64_t);
 
 static IMP gWACallOrigHandleInvite = NULL;
 static IMP gWACallOrigAccept1 = NULL;
@@ -241,11 +241,17 @@ static void WACallEvaluateInvitation(id service, id info, uint64_t argRoomID) {
     }
 }
 
-static void WACallHandleInviteIMP(id self, SEL _cmd, id info, uint64_t roomID, uint64_t roomKey) {
+// 宿主 -handleInvitationInfo:withTalkingRoomID:talkingRoomKey: 的真实类型编码是
+// B40@0:8@16Q24Q32（返回 BOOL），必须原样转发返回值，不能按 void 处理。
+static BOOL WACallHandleInviteIMP(id self, SEL _cmd, id info, uint64_t roomID, uint64_t roomKey) {
+    BOOL ret = NO;
     if (gWACallOrigHandleInvite) {
-        ((WAHandleInviteIMP)gWACallOrigHandleInvite)(self, _cmd, info, roomID, roomKey);
+        ret = ((WAHandleInviteIMP)gWACallOrigHandleInvite)(self, _cmd, info, roomID, roomKey);
     }
-    WACallEvaluateInvitation(self, info, roomID);
+    if (ret) {
+        WACallEvaluateInvitation(self, info, roomID);
+    }
+    return ret;
 }
 
 static void WACallAccept1IMP(id self, SEL _cmd, id info) {
@@ -262,11 +268,13 @@ static void WACallAccept2IMP(id self, SEL _cmd, id info, BOOL needCloseCamera) {
     }
 }
 
-static void WACallCancelIMP(id self, SEL _cmd, uint64_t roomID, uint64_t roomKey, id fromUser) {
+// -handleCancelMonoMsgWithRoomID:roomKey:fromUserName: 在宿主里返回 BOOL（B40@0:8Q16q24@32）
+static BOOL WACallCancelIMP(id self, SEL _cmd, uint64_t roomID, uint64_t roomKey, id fromUser) {
     WACallPendingClearAll();
     if (gWACallOrigCancel) {
-        ((void (*)(id, SEL, uint64_t, uint64_t, id))gWACallOrigCancel)(self, _cmd, roomID, roomKey, fromUser);
+        return ((BOOL (*)(id, SEL, uint64_t, uint64_t, id))gWACallOrigCancel)(self, _cmd, roomID, roomKey, fromUser);
     }
+    return NO;
 }
 
 @implementation WACallGuard
@@ -284,7 +292,7 @@ static void WACallCancelIMP(id self, SEL _cmd, uint64_t roomID, uint64_t roomKey
         if (m) {
             const char *enc = method_getTypeEncoding(m);
             IMP orig = method_getImplementation(m);
-            if (enc && enc[0] == 'v' && orig && orig != (IMP)WACallHandleInviteIMP) {
+            if (enc && (enc[0] == 'B' || enc[0] == 'c') && orig && orig != (IMP)WACallHandleInviteIMP) {
                 gWACallOrigHandleInvite = orig;
                 method_setImplementation(m, (IMP)WACallHandleInviteIMP);
                 any = YES;
@@ -300,8 +308,9 @@ static void WACallCancelIMP(id self, SEL _cmd, uint64_t roomID, uint64_t roomKey
         SEL sel = sel_registerName("acceptInvitationWithInfo:");
         Method m = class_getInstanceMethod(cls, sel);
         if (m) {
+            const char *enc = method_getTypeEncoding(m);
             IMP orig = method_getImplementation(m);
-            if (orig && orig != (IMP)WACallAccept1IMP) {
+            if (enc && enc[0] == 'v' && orig && orig != (IMP)WACallAccept1IMP) {
                 gWACallOrigAccept1 = orig;
                 method_setImplementation(m, (IMP)WACallAccept1IMP);
             }
@@ -311,8 +320,9 @@ static void WACallCancelIMP(id self, SEL _cmd, uint64_t roomID, uint64_t roomKey
         SEL sel = sel_registerName("acceptInvitationWithInfo:needCloseCamera:");
         Method m = class_getInstanceMethod(cls, sel);
         if (m) {
+            const char *enc = method_getTypeEncoding(m);
             IMP orig = method_getImplementation(m);
-            if (orig && orig != (IMP)WACallAccept2IMP) {
+            if (enc && enc[0] == 'v' && orig && orig != (IMP)WACallAccept2IMP) {
                 gWACallOrigAccept2 = orig;
                 method_setImplementation(m, (IMP)WACallAccept2IMP);
             }
@@ -322,8 +332,9 @@ static void WACallCancelIMP(id self, SEL _cmd, uint64_t roomID, uint64_t roomKey
         SEL sel = sel_registerName("handleCancelMonoMsgWithRoomID:roomKey:fromUserName:");
         Method m = class_getInstanceMethod(cls, sel);
         if (m) {
+            const char *enc = method_getTypeEncoding(m);
             IMP orig = method_getImplementation(m);
-            if (orig && orig != (IMP)WACallCancelIMP) {
+            if (enc && (enc[0] == 'B' || enc[0] == 'c') && orig && orig != (IMP)WACallCancelIMP) {
                 gWACallOrigCancel = orig;
                 method_setImplementation(m, (IMP)WACallCancelIMP);
             }
