@@ -15,6 +15,8 @@
 + (void)unlockTemporarily:(NSString *)reason;
 // Face ID 校验（未开启或设备不支持时直接回调 YES）
 + (void)authenticateWithCompletion:(void (^)(BOOL ok))completion;
+// 当前前后台对应的通知策略（0=原生 1=丢弃 2=伪装，见 WAConfig WAVaultNotify*）
++ (NSInteger)notifyModeForCurrentState;
 // 通知处理：返回需要投递的 request（drop=YES 表示丢弃不展示）
 + (id)processNotificationRequest:(id)request drop:(BOOL *)outDrop;
 @end

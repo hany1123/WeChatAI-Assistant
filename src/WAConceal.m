@@ -480,7 +480,17 @@ static void WAInstallSearchTextHook(const char *clsName, const char *selName) {
             }
         }
     }
-    if (!matched) return request;
+    if (!matched) {
+        // 排查用：通话类通知可能不带好友 id/昵称，记录一下便于定位来源
+        NSString *probe = [NSString stringWithFormat:@"%@ %@ %@", ident ?: @"", title ?: @"", body ?: @""];
+        if ([probe rangeOfString:@"通话"].location != NSNotFound ||
+            [probe rangeOfString:@"邀请"].location != NSNotFound ||
+            [[probe lowercaseString] rangeOfString:@"voip"].location != NSNotFound ||
+            [[probe lowercaseString] rangeOfString:@"call"].location != NSNotFound) {
+            WADiagLog(@"密友·通知未匹配(疑似通话通知): ident=%@ title=%@ body=%@", ident ?: @"", title ?: @"", body ?: @"");
+        }
+        return request;
+    }
 
     NSInteger mode = [self notifyModeForCurrentState];
     if (mode == WAVaultNotifyNative) return request;

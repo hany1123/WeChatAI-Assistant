@@ -162,9 +162,10 @@ static NSString * const kWADefaultSummaryPrompt =
     self.vaultNotifyBackground = WAVaultNotifyFake;
     self.vaultFakeTitle = @"微信团队";
     self.vaultFakeBody = @"你有一条新消息";
-    self.vaultCallHangupEnabled = NO;
+    // 密友来电默认静默拦截+自动拒绝并自动回复（可在「通话与挂断」关闭）
+    self.vaultCallHangupEnabled = YES;
     self.vaultCallHangupDelay = 2;
-    self.vaultCallAutoReplyEnabled = NO;
+    self.vaultCallAutoReplyEnabled = YES;
     self.vaultCallReplyDelay = 3;
     self.vaultCallReplyText = @"抱歉，我现在不方便接听，稍后回复你。";
 }
@@ -251,8 +252,10 @@ static NSString * const kWADefaultSummaryPrompt =
             @"fakeTitle": self.vaultFakeTitle ?: @"",
             @"fakeBody": self.vaultFakeBody ?: @"",
             @"callHangup": @(self.vaultCallHangupEnabled),
+            @"callHangupV2": @(self.vaultCallHangupEnabled),
             @"callHangupDelay": @(self.vaultCallHangupDelay),
             @"callAutoReply": @(self.vaultCallAutoReplyEnabled),
+            @"callAutoReplyV2": @(self.vaultCallAutoReplyEnabled),
             @"callReplyDelay": @(self.vaultCallReplyDelay),
             @"callReplyText": self.vaultCallReplyText ?: @""
         }
@@ -374,9 +377,12 @@ static NSString * const kWADefaultSummaryPrompt =
         if (vault[@"notifyBackground"]) self.vaultNotifyBackground = [vault[@"notifyBackground"] integerValue];
         if (vault[@"fakeTitle"]) self.vaultFakeTitle = WAStringOrEmpty(vault[@"fakeTitle"]);
         if (vault[@"fakeBody"]) self.vaultFakeBody = WAStringOrEmpty(vault[@"fakeBody"]);
-        if (vault[@"callHangup"]) self.vaultCallHangupEnabled = [vault[@"callHangup"] boolValue];
+        // 旧版默认关闭且会把 NO 写进配置；改用 V2 键后默认开启，仅尊重 V2 里用户明确关闭的值
+        if (vault[@"callHangupV2"]) self.vaultCallHangupEnabled = [vault[@"callHangupV2"] boolValue];
+        else if (vault[@"callHangup"] && [vault[@"callHangup"] boolValue]) self.vaultCallHangupEnabled = YES;
         if (vault[@"callHangupDelay"]) self.vaultCallHangupDelay = [vault[@"callHangupDelay"] integerValue];
-        if (vault[@"callAutoReply"]) self.vaultCallAutoReplyEnabled = [vault[@"callAutoReply"] boolValue];
+        if (vault[@"callAutoReplyV2"]) self.vaultCallAutoReplyEnabled = [vault[@"callAutoReplyV2"] boolValue];
+        else if (vault[@"callAutoReply"] && [vault[@"callAutoReply"] boolValue]) self.vaultCallAutoReplyEnabled = YES;
         if (vault[@"callReplyDelay"]) self.vaultCallReplyDelay = [vault[@"callReplyDelay"] integerValue];
         if (vault[@"callReplyText"]) self.vaultCallReplyText = WAStringOrEmpty(vault[@"callReplyText"]);
         if ([vault[@"hiddenSessions"] isKindOfClass:[NSArray class]]) {

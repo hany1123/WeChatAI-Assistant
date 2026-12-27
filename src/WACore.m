@@ -7,6 +7,7 @@
 #import "WAFriendVault.h"
 #import "WAConceal.h"
 #import "WACallGuard.h"
+#import "WAUnreadGuard.h"
 #import "WAMemory.h"
 #include <signal.h>
 #include <unistd.h>
@@ -318,6 +319,7 @@ NSString *WAFindCurrentChatSession(void) {
     [WAFriendVault install];
     [WAConceal install];
     [WACallGuard install];
+    [WAUnreadGuard install];
     // 文件传输助手测试入口：捕获用户自己发出的文本
     Class logicCls = objc_getClass("BaseMsgContentLogicController");
     if (logicCls) {
@@ -436,6 +438,11 @@ NSString *WAFindCurrentChatSession(void) {
     if (!wrap) return;
     WAConfig *cfg = WAConfig.shared;
     if (!cfg.enabled) return;
+    // 密友/隐藏会话收到任意消息（包括 type=50 通话记录/未接来电气泡）后，
+    // 会 累加未读并可能在会话列表/Tab/应用图标上出现角标，这里统一延时清零。
+    if (cfg.vaultEnabled) {
+        @try { [WAUnreadGuard scheduleClearSoon]; } @catch (NSException *e) {}
+    }
     unsigned int type = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue];
     if (type != 1 && type != 3 && type != 43 && type != 47) {
         static BOOL loggedUnsupported[256];
@@ -888,9 +895,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.11.9", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.11.9");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.11.9");
+            (mgr, regSel, @"WeChat AI 助手", @"1.11.10", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.11.10");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.11.10");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -911,7 +918,7 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.11.9（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.11.10（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
         WAInstallCrashLogger();
         WADiagLog(@"崩溃取证已启用: diag=%@", WADiagFilePath());
