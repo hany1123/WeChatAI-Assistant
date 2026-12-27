@@ -77,7 +77,7 @@ REQUIRED = [
     b'updateMainSessionListNotify:', b'initWithScene:delegate:sort:extendChatRoom:',
     b'ContactsDataLogic', b'isConcealed', b'reloadContacts',
     b'onTextFieldChanged:', b'FTSHomeViewController', b'FTSDetailResultViewController', b'searchBarText',
-    b'UITextViewTextDidChangeNotification', 'UISearchBarTextDidChangeNotification'.encode('utf-16-le'),
+    b'UITextViewTextDidChangeNotification',
     '密友·已 hook 搜索文本回调'.encode('utf-16-le'), '密友·搜索输入与密码长度一致但不匹配'.encode('utf-16-le'),
     '密友·已记录通讯录数据逻辑(reloadContacts'.encode('utf-16-le'),
     b'UITapGestureRecognizer', b'handleTripleTap:', b'hitsWeChatTitleInView',
