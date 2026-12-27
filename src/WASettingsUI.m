@@ -345,7 +345,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
         if (v) dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault refreshMainSessionList]; });
     } else if ([k isEqualToString:@"vaultTop"]) {
         c.vaultTopEnabled = v;
-        if (v) dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault applyFavoriteTop]; });
+        if (v) dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault clearFavoriteTop]; [WAFriendVault refreshMainSessionList]; });
     }
     [c save];
     WADiagLog(@"设置页开关变更: %@ = %d", k, v);
@@ -659,7 +659,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
             if (fav) c.vaultFavoriteSessions = arr; else c.vaultHiddenSessions = arr;
             [c save];
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (fav) [WAFriendVault applyFavoriteTop];
+                if (fav) [WAFriendVault clearFavoriteTop];
                 [WAFriendVault refreshMainSessionList];
             });
         }];
@@ -670,9 +670,8 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
         BOOL fav = ![c isSessionFavorite:cur];
         [c setSessionFavorite:cur favorite:fav];
         if (fav) {
-            if (!c.vaultTopEnabled) c.vaultTopEnabled = YES;
             [c save];
-            dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault applyFavoriteTop]; });
+            dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault clearFavoriteTop]; [WAFriendVault refreshMainSessionList]; });
         } else {
             [c save];
         }

@@ -1,16 +1,20 @@
 // 密友 / 隐藏会话：对齐 MiYou 的密友功能（密友列表、密群列表、隐藏会话、解锁密码）。
 // 8.0.75 真实宿主结构：会话总表在 MainSessionMgr（MMUserService），字段
 // _topSessions / _normalSessions / _allTopSessions（元素为 MainSessionInfoItem，内含 mainSession ->
-// MMSessionInfo，m_nsUserName 为会话 id）；置顶接口 TopSessionByName: 在 MMNewSessionMgr（旧版为 MMSessionMgr）；
-// 好友列表来自 CContactMgr -getContactList:contactType:（listType=1, contactType=0）。
-// 安全边界：只在宿主重建会话列表后过滤其已有的可变数组；不构造宿主 cell、不替换 ivar 类型、
-// 不 hook 系统类、不实现批量群发 / 自动抢红包 / 改步数位置等高风险模块。
+// MMSessionInfo，m_nsUserName 为会话 id）；置顶接口 TopSessionByName: / 取消置顶 UntopSessionByName:
+// 在 MMNewSessionMgr；好友列表来自 CContactMgr -getContactList:contactType:（listType=1, contactType=0）。
+// 隐藏实现：v1.10.1 起改为 hook 宿主自己的会话可见性判定 +[MainSessionMgr canShowInMainFrame:]，
+// 宿主 rebuildMainSessions 在构建 _topSessions/_normalSessions/_allTopSessions 时逐个调用它，
+// 返回 NO 即由宿主自己跳过该会话。绝不再直接删改宿主数组（v1.10.0 那样做会导致宿主随后的
+// 会话读取拿到已释放/错位的指针而 SIGSEGV，且会破坏置顶计数）。
+// 密友 = 隐藏聊天（不置顶）；历史版本置顶过的密友会话在启动时自动取消置顶。
 #import "WAFriendVault.h"
 #import "WAConfig.h"
+#include <string.h>
 
-static IMP gOrigRebuildMainSessions = NULL;
-static IMP gOrigUpdateMainSessionList = NULL;
-static BOOL gWVFiltering = NO;
+static IMP gOrigCanShowInMainFrame = NULL;
+static NSSet<NSString *> *gWAHiddenCache = nil;
+static NSMutableSet<NSString *> *gWAUntoppedSessions = nil;
 
 static NSString *WASessionIdFromObjectDepth(id obj, NSInteger depth) {
     if (!obj || obj == [NSNull null] || depth > 4) return nil;
@@ -160,78 +164,49 @@ static NSComparisonResult WACompareContacts(NSDictionary *a, NSDictionary *b) {
     return [a[@"name"] localizedCompare:b[@"name"]];
 }
 
-static void WAFilterMainSessionMgr(id mgr) {
-    if (gWVFiltering || !mgr) return;
-    NSSet<NSString *> *hiddenSet = [WAFriendVault effectiveHiddenSessions];
-    if (!hiddenSet.count) return;
-    gWVFiltering = YES;
+// 取会话的 wxid / 群 id：MMSessionInfo 直接有 m_nsUserName；兼容字符串与包一层的对象
+static NSString *WASessionUsernameFast(id session) {
+    if (!session) return nil;
+    if ([session isKindOfClass:[NSString class]]) return (NSString *)session;
     @try {
-        Class cls = [mgr class];
-        NSArray<NSString *> *names = @[@"_topSessions", @"_normalSessions", @"_allTopSessions"];
-        NSInteger totalRemoved = 0;
-        BOOL removedTop = NO;
-        for (NSString *name in names) {
-            Ivar iv = class_getInstanceVariable(cls, name.UTF8String);
-            if (!iv) continue;
-            id val = nil;
-            @try { val = object_getIvar(mgr, iv); } @catch (NSException *e) { continue; }
-            if (![val isKindOfClass:[NSMutableArray class]]) continue;
-            NSMutableArray *arr = (NSMutableArray *)val;
-            if (!arr.count) continue;
-            NSMutableArray *toRemove = [NSMutableArray array];
-            for (id item in [arr copy]) {
-                NSString *sid = [WAFriendVault sessionIdFromObject:item];
-                if (sid.length && [hiddenSet containsObject:sid]) [toRemove addObject:item];
-            }
-            if (toRemove.count) {
-                [arr removeObjectsInArray:toRemove];
-                totalRemoved += (NSInteger)toRemove.count;
-                if ([name isEqualToString:@"_topSessions"] || [name isEqualToString:@"_allTopSessions"]) removedTop = YES;
-                WADiagLog(@"密友·会话数组 %@ 过滤 %lu 项", name, (unsigned long)toRemove.count);
-            }
+        if ([session respondsToSelector:@selector(m_nsUserName)]) {
+            id v = ((id (*)(id, SEL))objc_msgSend)(session, @selector(m_nsUserName));
+            if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length) return (NSString *)v;
         }
-        if (removedTop && [mgr respondsToSelector:@selector(setTotalTopSessionCount:)]) {
-            Ivar topIv = class_getInstanceVariable(cls, "_topSessions");
-            id tops = topIv ? object_getIvar(mgr, topIv) : nil;
-            if ([tops isKindOfClass:[NSArray class]]) {
-                @try {
-                    ((void (*)(id, SEL, long long))objc_msgSend)(mgr, @selector(setTotalTopSessionCount:), (long long)[(NSArray *)tops count]);
-                } @catch (NSException *e) {}
-            }
+    } @catch (NSException *e) {}
+    @try {
+        if ([session respondsToSelector:@selector(mainSession)]) {
+            id inner = ((id (*)(id, SEL))objc_msgSend)(session, @selector(mainSession));
+            if (inner && inner != session) return WASessionUsernameFast(inner);
         }
-        if (totalRemoved) {
-            WADiagLog(@"密友·本次共从主会话表移除 %ld 个会话", (long)totalRemoved);
+    } @catch (NSException *e) {}
+    @try {
+        id v = [session valueForKey:@"m_nsUserName"];
+        if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length) return (NSString *)v;
+    } @catch (NSException *e) {}
+    return nil;
+}
+
+// 宿主 +[MainSessionMgr canShowInMainFrame:]（类方法，参数为 MMSessionInfo / MainSessionInfoItem）
+// rebuildMainSessions 的循环：if (![MainSessionMgr canShowInMainFrame:session]) continue;
+// 我们只在会话属于隐藏集合时返回 NO，其余全部交还原实现，保证品牌服务号/折叠/聊天框等逻辑不变。
+static BOOL WACanShowInMainFrameIMP(id self, SEL _cmd, id session) {
+    @try {
+        NSString *sid = WASessionUsernameFast(session);
+        if (sid.length) {
+            NSSet<NSString *> *hidden = [WAFriendVault effectiveHiddenSessions];
+            if (hidden.count && [hidden containsObject:sid]) return NO;
         }
-    } @catch (NSException *e) {
-        WADiagLog(@"密友·会话列表过滤异常: %@", e.reason);
-    } @finally {
-        gWVFiltering = NO;
+    } @catch (NSException *e) {}
+    if (gOrigCanShowInMainFrame) {
+        return ((BOOL (*)(id, SEL, id))gOrigCanShowInMainFrame)(self, _cmd, session);
     }
-}
-
-static BOOL WAHasOwnInstanceMethod(Class cls, SEL sel) {
-    unsigned int cnt = 0;
-    Method *ms = class_copyMethodList(cls, &cnt);
-    BOOL found = NO;
-    for (unsigned int i = 0; i < cnt; i++) {
-        if (method_getName(ms[i]) == sel) { found = YES; break; }
-    }
-    free(ms);
-    return found;
-}
-
-static void WARebuildMainSessionsIMP(id self, SEL _cmd) {
-    if (gOrigRebuildMainSessions) ((void (*)(id, SEL))gOrigRebuildMainSessions)(self, _cmd);
-    WAFilterMainSessionMgr(self);
-}
-
-static void WAUpdateMainSessionListIMP(id self, SEL _cmd) {
-    if (gOrigUpdateMainSessionList) ((void (*)(id, SEL))gOrigUpdateMainSessionList)(self, _cmd);
-    WAFilterMainSessionMgr(self);
+    return YES;
 }
 
 @interface WAFriendVault ()
 + (id)favoriteTopTarget;
++ (void)invalidateHiddenCache;
 @end
 
 @implementation WAFriendVault
@@ -240,7 +215,16 @@ static void WAUpdateMainSessionListIMP(id self, SEL _cmd) {
     return WASessionIdFromObjectDepth(obj, 0);
 }
 
++ (void)invalidateHiddenCache {
+    @synchronized (self) { gWAHiddenCache = nil; }
+}
+
+// 全部隐藏集合（隐藏会话 + 开启密友后的密友好友/密友群聊），带进程内缓存；
+// canShowInMainFrame: 在宿主重建会话列表时会被逐条调用，缓存避免重复建集合。
 + (NSSet<NSString *> *)effectiveHiddenSessions {
+    @synchronized (self) {
+        if (gWAHiddenCache) return gWAHiddenCache;
+    }
     WAConfig *cfg = WAConfig.shared;
     NSMutableSet<NSString *> *set = [NSMutableSet set];
     if (cfg.vaultHideEnabled) [set addObjectsFromArray:cfg.vaultHiddenSessions];
@@ -248,7 +232,9 @@ static void WAUpdateMainSessionListIMP(id self, SEL _cmd) {
         [set addObjectsFromArray:cfg.vaultFavoriteSessions];
         [set addObjectsFromArray:cfg.vaultFavoriteGroups];
     }
-    return set;
+    NSSet<NSString *> *snap = [set copy];
+    @synchronized (self) { gWAHiddenCache = snap; }
+    return snap;
 }
 
 + (NSArray<NSDictionary *> *)friendsForPicker {
@@ -358,59 +344,52 @@ static void WAUpdateMainSessionListIMP(id self, SEL _cmd) {
     Class cls = objc_getClass("MainSessionMgr");
     if (!cls) {
         WADiagLog(@"密友·未找到 MainSessionMgr（该版本会话列表结构不同），隐藏会话不生效");
+        return;
+    }
+    SEL showSel = NSSelectorFromString(@"canShowInMainFrame:");
+    Method m = class_getClassMethod(cls, showSel);
+    BOOL isClassMethod = YES;
+    if (!m) {
+        m = class_getInstanceMethod(cls, showSel);
+        isClassMethod = NO;
+    }
+    if (!m) {
+        WADiagLog(@"密友·MainSessionMgr 无 canShowInMainFrame:，隐藏会话不生效");
+        return;
+    }
+    const char *enc = method_getTypeEncoding(m);
+    IMP orig = method_getImplementation(m);
+    if (enc && (enc[0] == 'B' || enc[0] == 'c') && orig && orig != (IMP)WACanShowInMainFrameIMP) {
+        gOrigCanShowInMainFrame = orig;
+        method_setImplementation(m, (IMP)WACanShowInMainFrameIMP);
+        WADiagLog(@"密友·已 hook MainSessionMgr %ccanShowInMainFrame: enc=%s", isClassMethod ? '+' : '-', enc);
     } else {
-        SEL rebuildSel = @selector(rebuildMainSessions);
-        if (WAHasOwnInstanceMethod(cls, rebuildSel)) {
-            Method m = class_getInstanceMethod(cls, rebuildSel);
-            const char *enc = method_getTypeEncoding(m);
-            IMP orig = method_getImplementation(m);
-            if (enc && enc[0] == 'v' && orig && orig != (IMP)WARebuildMainSessionsIMP) {
-                gOrigRebuildMainSessions = orig;
-                class_replaceMethod(cls, rebuildSel, (IMP)WARebuildMainSessionsIMP, enc);
-                WADiagLog(@"密友·已 hook MainSessionMgr rebuildMainSessions");
-            } else {
-                WADiagLog(@"密友·跳过 rebuildMainSessions (签名 %s)", enc ?: "nil");
-            }
-        }
-        SEL updateSel = @selector(updateMainSessionList);
-        if (WAHasOwnInstanceMethod(cls, updateSel)) {
-            Method m = class_getInstanceMethod(cls, updateSel);
-            const char *enc = method_getTypeEncoding(m);
-            IMP orig = method_getImplementation(m);
-            if (enc && enc[0] == 'v' && orig && orig != (IMP)WAUpdateMainSessionListIMP) {
-                gOrigUpdateMainSessionList = orig;
-                class_replaceMethod(cls, updateSel, (IMP)WAUpdateMainSessionListIMP, enc);
-                WADiagLog(@"密友·已 hook MainSessionMgr updateMainSessionList");
-            } else {
-                WADiagLog(@"密友·跳过 updateMainSessionList (签名 %s)", enc ?: "nil");
-            }
-        }
-        if (!gOrigRebuildMainSessions && !gOrigUpdateMainSessionList) {
-            WADiagLog(@"密友·未找到宿主会话重建方法，隐藏会话不生效");
-        }
+        WADiagLog(@"密友·跳过 canShowInMainFrame: (签名 %s)", enc ?: "nil");
     }
-    if (WAConfig.shared.vaultTopEnabled) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [self applyFavoriteTop];
-        });
-    }
+    // 启动后兜底：刷一次会话列表，并取消 v1.10.0 遗留的「密友置顶」记录
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self clearFavoriteTop];
+        [self refreshMainSessionList];
+    });
 }
 
 + (void)refreshMainSessionList {
+    [self invalidateHiddenCache];
+    [self clearFavoriteTop];
     id mgr = WAFindService(@"MainSessionMgr");
     if (!mgr) {
         WADiagLog(@"密友·未找到 MainSessionMgr 服务，无法刷新会话列表");
         return;
     }
     @try {
+        // 宿主 updateMainSessionList -> updateMainSessionListNotify: -> rebuildMainSessions
+        // 重建时会逐条询问 +[MainSessionMgr canShowInMainFrame:]，隐藏会话由宿主自己跳过
         if ([mgr respondsToSelector:@selector(updateMainSessionList)]) {
             ((void (*)(id, SEL))objc_msgSend)(mgr, @selector(updateMainSessionList));
+        } else if ([mgr respondsToSelector:@selector(rebuildMainSessions)]) {
+            ((void (*)(id, SEL))objc_msgSend)(mgr, @selector(rebuildMainSessions));
         }
-        WAFilterMainSessionMgr(mgr);
-        if ([mgr respondsToSelector:@selector(onNeedReload)]) {
-            ((void (*)(id, SEL))objc_msgSend)(mgr, @selector(onNeedReload));
-        }
-        WADiagLog(@"密友·已请求刷新会话列表");
+        WADiagLog(@"密友·已刷新会话列表(隐藏 %lu 个)", (unsigned long)[[self effectiveHiddenSessions] count]);
     } @catch (NSException *e) {
         WADiagLog(@"密友·刷新会话列表异常: %@", e.reason);
     }
@@ -427,33 +406,40 @@ static void WAUpdateMainSessionListIMP(id self, SEL _cmd) {
             Class cls = objc_getClass(name.UTF8String);
             if (!cls) continue;
             id svc = [center getService:cls];
-            if (svc && [svc respondsToSelector:@selector(TopSessionByName:)]) return svc;
+            if (svc && ([svc respondsToSelector:@selector(TopSessionByName:)] ||
+                        [svc respondsToSelector:@selector(UntopSessionByName:)])) return svc;
         }
     } @catch (NSException *e) {}
     return nil;
 }
 
-+ (void)applyFavoriteTop {
-    WAConfig *cfg = WAConfig.shared;
-    if (!cfg.vaultFavoriteSessions.count) return;
-    id mgr = [self favoriteTopTarget];
-    if (!mgr) {
-        WADiagLog(@"密友·未找到支持 TopSessionByName: 的会话管理服务（MMNewSessionMgr/MMSessionMgr），跳过置顶");
-        return;
+// 密友 = 隐藏聊天，不置顶。v1.10.0 曾把密友会话置顶（TopSessionByName:），
+// 这里把密友列表里的会话逐一取消置顶（每个会话每次进程启动只调一次）。
++ (void)clearFavoriteTop {
+    NSArray<NSString *> *favs = WAConfig.shared.vaultFavoriteSessions;
+    if (!favs.count) return;
+    @synchronized (self) {
+        if (!gWAUntoppedSessions) gWAUntoppedSessions = [NSMutableSet set];
     }
-    SEL topSel = @selector(TopSessionByName:);
-    NSMutableArray<NSString *> *done = [NSMutableArray array];
-    for (NSString *sid in cfg.vaultFavoriteSessions) {
-        @try {
-            ((void (*)(id, SEL, NSString *))objc_msgSend)(mgr, topSel, sid);
-            [done addObject:sid];
-        } @catch (NSException *e) {
-            WADiagLog(@"密友·置顶失败 %@: %@", sid, e.reason);
+    id mgr = nil;
+    for (NSString *sid in favs) {
+        if (!sid.length) continue;
+        BOOL done = NO;
+        @synchronized (self) { done = [gWAUntoppedSessions containsObject:sid]; }
+        if (done) continue;
+        if (!mgr) mgr = [self favoriteTopTarget];
+        if (!mgr || ![mgr respondsToSelector:@selector(UntopSessionByName:)]) {
+            WADiagLog(@"密友·未找到支持 UntopSessionByName: 的会话管理服务，跳过取消置顶");
+            return;
         }
-    }
-    if (done.count) {
-        WADiagLog(@"密友·置顶会话 %@ (%@)", done, NSStringFromClass([mgr class]));
-        dispatch_async(dispatch_get_main_queue(), ^{ [self refreshMainSessionList]; });
+        @try {
+            ((void (*)(id, SEL, NSString *))objc_msgSend)(mgr, @selector(UntopSessionByName:), sid);
+            @synchronized (self) { [gWAUntoppedSessions addObject:sid]; }
+            WADiagLog(@"密友·取消置顶 %@ (%@)", sid, NSStringFromClass([mgr class]));
+        } @catch (NSException *e) {
+            WADiagLog(@"密友·取消置顶失败 %@: %@", sid, e.reason);
+            @synchronized (self) { [gWAUntoppedSessions addObject:sid]; }
+        }
     }
 }
 
