@@ -436,8 +436,31 @@ static NSString * const kWADefaultSummaryPrompt =
     return nil;
 }
 
+- (NSString *)sessionPersonaId:(NSString *)session {
+    if (!session.length) return nil;
+    id pid = self.perSessionPersona[session];
+    if (![pid isKindOfClass:[NSString class]] || ![(NSString *)pid length]) return nil;
+    if (![self personaWithId:(NSString *)pid]) return nil; // 已删除的独立人设 → 自动回退为跟随全局
+    return (NSString *)pid;
+}
+
+- (void)setSessionPersonaId:(NSString *)pid forSession:(NSString *)session {
+    if (!session.length) return;
+    NSMutableDictionary *m = [NSMutableDictionary dictionaryWithDictionary:self.perSessionPersona ?: @{}];
+    if (pid.length && [self personaWithId:pid]) {
+        m[session] = pid;
+    } else {
+        [m removeObjectForKey:session];
+    }
+    self.perSessionPersona = [m copy];
+    [self save];
+    WAPersona *p = pid.length ? [self personaWithId:pid] : nil;
+    WADiagLog(@"当前聊天人设切换: session=%@ -> %@", session,
+              p ? [NSString stringWithFormat:@"%@(%@)", p.name, p.pid] : @"跟随全局");
+}
+
 - (NSString *)systemPromptForSession:(NSString *)session {
-    NSString *pid = self.perSessionPersona[session] ?: self.currentPersonaId;
+    NSString *pid = [self sessionPersonaId:session] ?: self.currentPersonaId;
     WAPersona *p = [self personaWithId:pid];
     NSString *body = p && p.prompt.length ? p.prompt : self.globalPersonaPrompt;
     if (!body.length) body = kWADefaultGlobalPersona;

@@ -9,6 +9,8 @@
 #import "WASheetUI.h"
 #import <UIKit/UIKit.h>
 
+@class WAChatPersonaPickerViewController;
+
 @interface WAChatSessionViewController ()
 @property (nonatomic, strong) NSArray<NSArray<NSDictionary *> *> *sections;
 @property (nonatomic, strong) NSArray<NSString *> *sectionTitles;
@@ -59,7 +61,8 @@
     NSMutableArray<NSArray<NSDictionary *> *> *sections = [NSMutableArray arrayWithArray:@[
         @[
             [self row:@"sessionAutoReply" type:@"sw" title:@"自动回复当前聊天"],
-            [self row:@"sessionWhitelist" type:@"val" title:@"允许当前聊天自动回复"]
+            [self row:@"sessionWhitelist" type:@"val" title:@"允许当前聊天自动回复"],
+            [self row:@"persona" type:@"val" title:@"当前人设"]
         ],
         @[
             [self row:@"styleProfile" type:@"val" title:@"我的说话风格画像"],
@@ -112,6 +115,11 @@
     WAConfig *c = WAConfig.shared;
     if ([k isEqualToString:@"sessionAutoReply"] || [k isEqualToString:@"sessionWhitelist"]) {
         return [c isSessionAllowed:self.session] ? @"已开启" : @"未开启";
+    }
+    if ([k isEqualToString:@"persona"]) {
+        NSString *pid = [c sessionPersonaId:self.session];
+        NSString *name = pid ? ([c personaWithId:pid].name ?: @"自然好友") : ([c personaWithId:c.currentPersonaId].name ?: @"自然好友");
+        return pid ? [NSString stringWithFormat:@"%@（独立）", name] : [NSString stringWithFormat:@"%@（跟随全局）", name];
     }
     if ([k isEqualToString:@"styleProfile"]) {
         return [[WAMemory shared] styleForSession:self.session].length ? @"已学习" : @"未学习";
@@ -228,6 +236,11 @@
         [self.tableView reloadData];
         return;
     }
+    if ([k isEqualToString:@"persona"]) {
+        WAChatPersonaPickerViewController *picker = [[WAChatPersonaPickerViewController alloc] initWithSession:self.session];
+        [self.navigationController pushViewController:picker animated:YES];
+        return;
+    }
     if ([k isEqualToString:@"styleProfile"]) {
         [self editStyleProfile];
         return;
@@ -292,6 +305,118 @@
         [self alertTitle:@"已更新" message:hide ? [NSString stringWithFormat:@"已隐藏当前聊天：%@", self.session] : [NSString stringWithFormat:@"已恢复当前聊天：%@", self.session]];
         return;
     }
+}
+
+@end
+
+#pragma mark - 当前聊天独立人设选择
+
+@interface WAChatPersonaPickerViewController : UITableViewController
+@property (nonatomic, copy) NSString *session;
+@property (nonatomic, strong) NSArray<WAPersona *> *presets;
+@property (nonatomic, strong) NSArray<WAPersona *> *customList;
+@end
+
+@implementation WAChatPersonaPickerViewController
+
+- (instancetype)initWithSession:(NSString *)session {
+    if (self = [super initWithStyle:UITableViewStyleInsetGrouped]) {
+        _session = [session copy];
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"当前聊天人设";
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    self.tableView.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    [self reloadPersonas];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self reloadPersonas];
+    [self.tableView reloadData];
+}
+
+- (void)reloadPersonas {
+    WAConfig *c = WAConfig.shared;
+    self.presets = c.presets ?: @[];
+    self.customList = c.customPersonas ?: @[];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (section == 0) return @"默认";
+    return section == 1 ? @"内置回复人设（仅当前聊天独立生效）" : @"自定义人设";
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    if (section == 0) return @"跟随全局人设时，在「设置 → 人设」切换全局人设会同步影响当前聊天；选择下方人设后当前聊天独立使用，不影响其他会话。";
+    if (section == 2 && self.customList.count == 0) return @"暂无自定义人设，可到「设置 → 人设」新增。";
+    return nil;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (section == 0) return 1;
+    return section == 1 ? (NSInteger)self.presets.count : (NSInteger)self.customList.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    WAConfig *c = WAConfig.shared;
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    NSString *title = @"";
+    NSString *subtitle = @"";
+    BOOL selected = NO;
+    if (indexPath.section == 0) {
+        WAPersona *g = [c personaWithId:c.currentPersonaId];
+        title = @"跟随全局";
+        subtitle = [NSString stringWithFormat:@"当前全局人设：%@", g.name ?: @"自然好友"];
+        selected = ([c sessionPersonaId:self.session] == nil);
+    } else {
+        WAPersona *p = indexPath.section == 1 ? self.presets[(NSUInteger)indexPath.row] : self.customList[(NSUInteger)indexPath.row];
+        title = p.name;
+        subtitle = p.summary ?: @"";
+        selected = [[c sessionPersonaId:self.session] isEqualToString:p.pid];
+    }
+    if (@available(iOS 14.0, *)) {
+        UIListContentConfiguration *content = [UIListContentConfiguration subtitleCellConfiguration];
+        content.text = title;
+        content.textProperties.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        content.secondaryText = subtitle.length ? subtitle : nil;
+        content.secondaryTextProperties.numberOfLines = 2;
+        content.secondaryTextProperties.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
+        content.secondaryTextProperties.color = [UIColor secondaryLabelColor];
+        [cell setContentConfiguration:content];
+    } else {
+        cell.textLabel.text = title;
+        cell.textLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        cell.detailTextLabel.text = subtitle;
+        cell.detailTextLabel.numberOfLines = 2;
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
+        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    }
+    cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    WAConfig *c = WAConfig.shared;
+    if (indexPath.section == 0) {
+        [c setSessionPersonaId:nil forSession:self.session];
+    } else {
+        WAPersona *p = indexPath.section == 1 ? self.presets[(NSUInteger)indexPath.row] : self.customList[(NSUInteger)indexPath.row];
+        [c setSessionPersonaId:p.pid forSession:self.session];
+    }
+    [self reloadPersonas];
+    [tableView reloadData];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self.navigationController popViewControllerAnimated:YES];
+    });
 }
 
 @end

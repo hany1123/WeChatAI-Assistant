@@ -89,6 +89,8 @@ typedef NS_ENUM(NSInteger, WAVaultNotifyMode) {
 - (NSArray<WAPersona *> *)allPersonas;
 - (WAPersona *)personaWithId:(NSString *)pid;
 - (NSString *)systemPromptForSession:(NSString *)session;
+- (NSString *)sessionPersonaId:(NSString *)session;
+- (void)setSessionPersonaId:(NSString *)pid forSession:(NSString *)session;
 - (BOOL)isSessionAllowed:(NSString *)session;
 - (void)setSessionEnabled:(NSString *)session enabled:(BOOL)enabled;
 - (BOOL)isSessionHidden:(NSString *)session;
