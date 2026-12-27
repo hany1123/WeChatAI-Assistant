@@ -6,6 +6,7 @@
 #import "WAConfig.h"
 #import "WAFriendVault.h"
 #include <dlfcn.h>
+#import <objc/runtime.h>
 
 static BOOL gWAUnlocked = NO;
 static CFAbsoluteTime gWALastResignTime = 0;
@@ -53,6 +54,86 @@ static void WAInstallSearchTextHook(const char *clsName, const char *selName) {
     method_setImplementation(m, (IMP)WAOnTextFieldChangedIMP);
     WADiagLog(@"密友·已 hook 搜索文本回调 %s %s", clsName, selName);
 }
+
+// 主界面标题「微信」三击恢复显示（标题三击 → Face ID（如开启）→ 临时解锁）
+static char kWATripleTapKey;
+@interface WATripleTapHelper : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
++ (void)attachAll;
+- (void)attachToWindow:(UIWindow *)window;
+- (void)handleTripleTap:(UITapGestureRecognizer *)g;
+@end
+@implementation WATripleTapHelper
++ (instancetype)shared {
+    static WATripleTapHelper *h = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ h = [[WATripleTapHelper alloc] init]; });
+    return h;
+}
++ (void)attachAll {
+    NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
+    @try {
+        for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
+            if ([sc isKindOfClass:[UIWindowScene class]]) {
+                [wins addObjectsFromArray:((UIWindowScene *)sc).windows];
+            }
+        }
+        [wins addObjectsFromArray:UIApplication.sharedApplication.windows];
+    } @catch (NSException *e) {}
+    for (UIWindow *w in wins) {
+        [[self shared] attachToWindow:w];
+    }
+}
+- (void)attachToWindow:(UIWindow *)window {
+    if (!window) return;
+    if (objc_getAssociatedObject(window, &kWATripleTapKey)) return;
+    UITapGestureRecognizer *gr = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleTripleTap:)];
+    gr.numberOfTapsRequired = 3;
+    gr.numberOfTouchesRequired = 1;
+    gr.cancelsTouchesInView = NO;
+    gr.delaysTouchesEnded = NO;
+    gr.delegate = self;
+    [window addGestureRecognizer:gr];
+    objc_setAssociatedObject(window, &kWATripleTapKey, @[gr, self], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    WADiagLog(@"密友·已安装标题三击手势(%@)", NSStringFromClass([window class]));
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {
+    return YES;
+}
++ (BOOL)point:(CGPoint)p hitsWeChatTitleInView:(UIView *)view depth:(NSInteger)depth {
+    if (!view || depth < 0 || !view.userInteractionEnabled && depth == 0) return NO;
+    if ([view isKindOfClass:[UITabBar class]]) return NO;
+    CGPoint lp = [view convertPoint:p fromView:nil];
+    if (!CGRectContainsPoint(view.bounds, lp)) return NO;
+    if ([view isKindOfClass:[UILabel class]] && [((UILabel *)view).text isEqualToString:@"微信"]) return YES;
+    if ([view isKindOfClass:[UIButton class]] &&
+        [[((UIButton *)view) titleForState:UIControlStateNormal] isEqualToString:@"微信"]) return YES;
+    for (UIView *sub in view.subviews) {
+        if ([self point:p hitsWeChatTitleInView:sub depth:depth - 1]) return YES;
+    }
+    return NO;
+}
+- (void)handleTripleTap:(UITapGestureRecognizer *)g {
+    @try {
+        if (g.state != UIGestureRecognizerStateEnded) return;
+        UIView *w = g.view;
+        if (!w) return;
+        CGPoint p = [g locationInView:w];
+        if (p.y > 200) return; // 仅顶部导航标题区域
+        if (![WATripleTapHelper point:p hitsWeChatTitleInView:w depth:6]) return;
+        WAConfig *cfg = WAConfig.shared;
+        if (!cfg.vaultEnabled || ![WAConceal isConcealed]) return;
+        WADiagLog(@"密友·检测到标题三击，尝试恢复密友显示");
+        [WAConceal authenticateWithCompletion:^(BOOL ok) {
+            if (ok) {
+                [WAConceal unlockTemporarily:@"标题三击"];
+            } else {
+                WADiagLog(@"密友·标题三击 Face ID 未通过，保持隐藏");
+            }
+        }];
+    } @catch (NSException *e) {}
+}
+@end
 
 @implementation WAConceal
 
@@ -137,6 +218,15 @@ static void WAInstallSearchTextHook(const char *clsName, const char *selName) {
             [WAConceal checkSearchUnlockText:text];
         }
     }];
+    // 7) 顶部标题「微信」三击恢复显示：给 key window 挂三击手势
+    [WATripleTapHelper attachAll];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [WATripleTapHelper attachAll];
+    });
+    [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) { [WATripleTapHelper attachAll]; }];
+    [nc addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) { [WATripleTapHelper attachAll]; }];
     WADiagLog(@"密友·隐藏态引擎已安装(摇一摇=%@ 离开前台=%@ 通知=%d)",
               WAConfig.shared.vaultShakeHide ? @"开" : @"关",
               WAConfig.shared.vaultHideOnResign ? @"开" : @"关",

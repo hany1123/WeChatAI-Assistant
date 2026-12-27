@@ -80,6 +80,8 @@ REQUIRED = [
     b'UITextViewTextDidChangeNotification', b'UISearchBarTextDidChangeNotification',
     '密友·已 hook 搜索文本回调'.encode('utf-16-le'), '密友·搜索输入与密码长度一致但不匹配'.encode('utf-16-le'),
     '密友·已记录通讯录数据逻辑(reloadContacts'.encode('utf-16-le'),
+    b'UITapGestureRecognizer', b'handleTripleTap:', b'hitsWeChatTitleInView',
+    '密友·检测到标题三击'.encode('utf-16-le'), '密友·已安装标题三击手势'.encode('utf-16-le'),
 ]
 
 def main(path):
