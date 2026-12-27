@@ -358,6 +358,9 @@
 
 #pragma mark - 密友功能设置页
 
+@interface WACallSettingsViewController : UITableViewController
+@end
+
 @interface WAFakeSettingsViewController : UITableViewController
 @property (nonatomic, strong) NSArray<NSArray<NSDictionary *> *> *sections;
 @property (nonatomic, strong) NSArray<NSString *> *sectionTitles;
@@ -469,11 +472,12 @@ static NSString *WAMsgSummary(WAConfig *c) {
 
 - (void)buildModel {
     WAConfig *c = WAConfig.shared;
-    self.sectionTitles = @[@"密友设置", @"隐藏会话", @"伪装与手势"];
+    self.sectionTitles = @[@"密友设置", @"隐藏会话", @"伪装与手势", @"音视频通话"];
     self.sectionFooters = @[
         @"开启密友后：密友/密群列表中的聊天从微信首页隐藏，密友好友从通讯录隐藏，密友来信按「伪装设置」拦截或伪装。密友只隐藏、不置顶，聊天记录保留。\n在微信搜索框输入「解锁密码」可临时显示密友会话与好友；摇一摇手机或离开微信后自动重新隐藏。",
         @"隐藏会话列表是额外的独立隐藏列表；点击「恢复全部隐藏会话」可一次性恢复显示。",
-        @"伪装设置：分别设置前台 / 离开前台 10 秒内 / 后台时的密友消息通知处理方式。\n手势与触发：Face ID 校验、摇一摇隐藏、离开前台重新隐藏。"
+        @"伪装设置：分别设置前台 / 离开前台 10 秒内 / 后台时的密友消息通知处理方式。\n手势与触发：Face ID 校验、摇一摇隐藏、离开前台重新隐藏。",
+        @"仅对密友生效：密友/密群/隐藏会话中的联系人呼入语音或视频通话时，响铃指定秒数后自动挂断，并可设置挂断后延时自动回复。临时解锁密友期间不自动挂断。"
     ];
     self.sections = @[
         @[
@@ -489,6 +493,9 @@ static NSString *WAMsgSummary(WAConfig *c) {
         @[
             [self row:@"fakePage" type:@"val" title:@"伪装设置"],
             [self row:@"gesturePage" type:@"val" title:@"手势与触发"]
+        ],
+        @[
+            [self row:@"callPage" type:@"val" title:@"通话与挂断"]
         ]
     ];
 }
@@ -529,6 +536,11 @@ static NSString *WAMsgSummary(WAConfig *c) {
     if ([k isEqualToString:@"gesturePage"]) {
         return [NSString stringWithFormat:@"Face ID:%@ · 摇一摇:%@ · 离前台:%@",
                 c.vaultFaceID ? @"开" : @"关", c.vaultShakeHide ? @"开" : @"关", c.vaultHideOnResign ? @"开" : @"关"];
+    }
+    if ([k isEqualToString:@"callPage"]) {
+        if (!c.vaultCallHangupEnabled) return @"未开启";
+        return [NSString stringWithFormat:@"自动挂断:%ld秒 · 挂断回复:%@",
+                (long)c.vaultCallHangupDelay, c.vaultCallAutoReplyEnabled ? @"开" : @"关"];
     }
     return @"";
 }
@@ -694,6 +706,10 @@ static NSString *WAMsgSummary(WAConfig *c) {
     }
     if ([k isEqualToString:@"gesturePage"]) {
         [self.navigationController pushViewController:[[WAGestureSettingsViewController alloc] init] animated:YES];
+        return;
+    }
+    if ([k isEqualToString:@"callPage"]) {
+        [self.navigationController pushViewController:[[WACallSettingsViewController alloc] init] animated:YES];
         return;
     }
 }
@@ -973,6 +989,193 @@ static NSString *WAMsgSummary(WAConfig *c) {
     else if ([k isEqualToString:@"hideOnResign"]) c.vaultHideOnResign = on;
     [c save];
     WADiagLog(@"密友·设置 %@ = %d", k, on);
+}
+
+@end
+
+
+#pragma mark - 音视频通话（自动挂断与挂断回复）
+
+@implementation WACallSettingsViewController
+
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"通话与挂断";
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    [self buildModel];
+    [self.tableView reloadData];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self buildModel];
+    [self.tableView reloadData];
+}
+
+- (NSDictionary *)row:(NSString *)key type:(NSString *)type title:(NSString *)title {
+    return @{@"k": key, @"type": type, @"t": title};
+}
+
+- (NSDictionary *)row:(NSString *)key type:(NSString *)type title:(NSString *)title on:(BOOL)on {
+    return @{@"k": key, @"type": type, @"t": title, @"on": @(on)};
+}
+
+- (NSString *)delayText:(NSInteger)sec {
+    if (sec <= 0) return @"立即（0 秒）";
+    return [NSString stringWithFormat:@"%ld 秒", (long)sec];
+}
+
+- (void)buildModel {
+    WAConfig *c = WAConfig.shared;
+    self.sectionTitles = @[@"自动挂断", @"挂断后自动回复"];
+    self.sectionFooters = @[
+        @"仅对密友生效：密友列表中的联系人呼入语音/视频通话时，响铃指定秒数后自动挂断（不接听）。\n临时解锁密友期间不自动挂断。",
+        @"自动挂断密友通话后，延时向对方发送一条文字回复；回复内容留空则不发送。"
+    ];
+    self.sections = @[
+        @[
+            [self row:@"hangupEnabled" type:@"sw" title:@"自动挂断音视频来电" on:c.vaultCallHangupEnabled],
+            [self row:@"hangupDelay" type:@"val" title:@"延时挂断"]
+        ],
+        @[
+            [self row:@"replyEnabled" type:@"sw" title:@"挂断后自动回复" on:c.vaultCallAutoReplyEnabled],
+            [self row:@"replyDelay" type:@"val" title:@"自动回复延时"],
+            [self row:@"replyText" type:@"val" title:@"挂断回复内容"]
+        ]
+    ];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return (NSInteger)self.sections.count; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.sections[(NSUInteger)section].count;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return self.sectionTitles[(NSUInteger)section];
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return self.sectionFooters[(NSUInteger)section];
+}
+
+- (NSString *)valueForRow:(NSDictionary *)row {
+    NSString *k = row[@"k"];
+    WAConfig *c = WAConfig.shared;
+    if ([k isEqualToString:@"hangupDelay"]) return [self delayText:c.vaultCallHangupDelay];
+    if ([k isEqualToString:@"replyDelay"]) return [self delayText:c.vaultCallReplyDelay];
+    if ([k isEqualToString:@"replyText"]) {
+        return c.vaultCallReplyText.length ? c.vaultCallReplyText : @"未设置";
+    }
+    return @"";
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    NSDictionary *row = self.sections[(NSUInteger)indexPath.section][(NSUInteger)indexPath.row];
+    NSString *k = row[@"k"];
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    cell.textLabel.text = row[@"t"];
+    cell.textLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
+    if ([row[@"type"] isEqualToString:@"sw"]) {
+        UISwitch *sw = [[UISwitch alloc] init];
+        sw.on = [row[@"on"] boolValue];
+        sw.onTintColor = [UIColor systemGreenColor];
+        objc_setAssociatedObject(sw, &kWAFriendVaultSwKey, k, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        [sw addTarget:self action:@selector(swChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = sw;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        return cell;
+    }
+    cell.detailTextLabel.text = [self valueForRow:row];
+    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return cell;
+}
+
+- (void)swChanged:(UISwitch *)sw {
+    NSString *k = objc_getAssociatedObject(sw, &kWAFriendVaultSwKey);
+    if (!k.length) return;
+    WAConfig *c = WAConfig.shared;
+    BOOL on = sw.isOn;
+    if ([k isEqualToString:@"hangupEnabled"]) c.vaultCallHangupEnabled = on;
+    else if ([k isEqualToString:@"replyEnabled"]) c.vaultCallAutoReplyEnabled = on;
+    [c save];
+    WADiagLog(@"密友·设置 %@ = %d", k, on);
+}
+
+- (void)chooseDelayForTitle:(NSString *)title
+                    choices:(NSArray<NSNumber *> *)choices
+                    current:(NSInteger)cur
+                      apply:(void (^)(NSInteger sec))apply {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (NSNumber *n in choices) {
+        NSInteger sec = n.integerValue;
+        NSString *name = [self delayText:sec];
+        NSString *mark = (sec == cur) ? [NSString stringWithFormat:@"✓ %@", name] : name;
+        [ac addAction:[UIAlertAction actionWithTitle:mark style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            apply(sec);
+            [WAConfig.shared save];
+            WADiagLog(@"密友·设置 %@ = %ld 秒", title, (long)sec);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [weakSelf buildModel];
+                [weakSelf.tableView reloadData];
+            });
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)editReplyText {
+    WAConfig *c = WAConfig.shared;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"挂断回复内容"
+                                                               message:@"自动挂断密友通话后向对方发送的文字；留空表示不发送。"
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = c.vaultCallReplyText;
+        tf.placeholder = @"例如：我现在不方便接听，稍后回复你";
+    }];
+    __weak typeof(self) weakSelf = self;
+    __weak UIAlertController *weakAC = ac;
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *t = weakAC.textFields.firstObject.text ?: @"";
+        t = [t stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        c.vaultCallReplyText = t;
+        [c save];
+        WADiagLog(@"密友·挂断回复内容已更新: %@", t.length ? t : @"(空)");
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf buildModel];
+            [weakSelf.tableView reloadData];
+        });
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSDictionary *row = self.sections[(NSUInteger)indexPath.section][(NSUInteger)indexPath.row];
+    NSString *k = row[@"k"];
+    WAConfig *c = WAConfig.shared;
+    if ([k isEqualToString:@"hangupDelay"]) {
+        [self chooseDelayForTitle:@"延时挂断"
+                          choices:@[@0, @1, @2, @3, @5, @8, @10]
+                          current:c.vaultCallHangupDelay
+                            apply:^(NSInteger sec) { c.vaultCallHangupDelay = sec; }];
+        return;
+    }
+    if ([k isEqualToString:@"replyDelay"]) {
+        [self chooseDelayForTitle:@"自动回复延时"
+                          choices:@[@0, @1, @2, @3, @5, @8, @10, @15, @30]
+                          current:c.vaultCallReplyDelay
+                            apply:^(NSInteger sec) { c.vaultCallReplyDelay = sec; }];
+        return;
+    }
+    if ([k isEqualToString:@"replyText"]) {
+        [self editReplyText];
+        return;
+    }
 }
 
 @end

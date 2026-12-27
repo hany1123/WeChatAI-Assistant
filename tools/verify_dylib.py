@@ -89,6 +89,15 @@ REQUIRED = [
     b'jumpToHomeChatList',
     '密友·已跳转到微信首页聊天列表'.encode('utf-16-le'), '密友·收到运动事件'.encode('utf-16-le'),
     '密友·跳转首页: root='.encode('utf-16-le'), '密友·跳转首页异常'.encode('utf-16-le'),
+    b'WACallGuard', b'handleInvitationInfo:withTalkingRoomID:talkingRoomKey:', b'acceptInvitationWithInfo:',
+    b'handleCancelMonoMsgWithRoomID:roomKey:fromUserName:', b'callHangup', b'callAutoReply', b'callReplyText',
+    '密友·已 hook 来电自动挂断'.encode('utf-16-le'), '密友·未找到 Voip 通话类'.encode('utf-16-le'),
+    '密友·收到来电邀请'.encode('utf-16-le'), '密友·来电命中密友'.encode('utf-16-le'),
+    '密友·已自动挂断来电'.encode('utf-16-le'), '密友·已自动拒绝来电'.encode('utf-16-le'),
+    '密友·挂断自动回复已安排'.encode('utf-16-le'), '密友·已发送挂断自动回复'.encode('utf-16-le'),
+    '通话与挂断'.encode('utf-16-le'), '自动挂断音视频来电'.encode('utf-16-le'),
+    '延时挂断'.encode('utf-16-le'), '自动回复延时'.encode('utf-16-le'),
+    '挂断后自动回复'.encode('utf-16-le'), '挂断回复内容'.encode('utf-16-le'),
 ]
 
 def main(path):

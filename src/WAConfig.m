@@ -162,6 +162,11 @@ static NSString * const kWADefaultSummaryPrompt =
     self.vaultNotifyBackground = WAVaultNotifyFake;
     self.vaultFakeTitle = @"微信团队";
     self.vaultFakeBody = @"你有一条新消息";
+    self.vaultCallHangupEnabled = NO;
+    self.vaultCallHangupDelay = 2;
+    self.vaultCallAutoReplyEnabled = NO;
+    self.vaultCallReplyDelay = 3;
+    self.vaultCallReplyText = @"抱歉，我现在不方便接听，稍后回复你。";
 }
 
 - (instancetype)init {
@@ -244,7 +249,12 @@ static NSString * const kWADefaultSummaryPrompt =
             @"notifyFakeBackground": @(self.vaultNotifyFakeBackground),
             @"notifyBackground": @(self.vaultNotifyBackground),
             @"fakeTitle": self.vaultFakeTitle ?: @"",
-            @"fakeBody": self.vaultFakeBody ?: @""
+            @"fakeBody": self.vaultFakeBody ?: @"",
+            @"callHangup": @(self.vaultCallHangupEnabled),
+            @"callHangupDelay": @(self.vaultCallHangupDelay),
+            @"callAutoReply": @(self.vaultCallAutoReplyEnabled),
+            @"callReplyDelay": @(self.vaultCallReplyDelay),
+            @"callReplyText": self.vaultCallReplyText ?: @""
         }
     };
 }
@@ -364,6 +374,11 @@ static NSString * const kWADefaultSummaryPrompt =
         if (vault[@"notifyBackground"]) self.vaultNotifyBackground = [vault[@"notifyBackground"] integerValue];
         if (vault[@"fakeTitle"]) self.vaultFakeTitle = WAStringOrEmpty(vault[@"fakeTitle"]);
         if (vault[@"fakeBody"]) self.vaultFakeBody = WAStringOrEmpty(vault[@"fakeBody"]);
+        if (vault[@"callHangup"]) self.vaultCallHangupEnabled = [vault[@"callHangup"] boolValue];
+        if (vault[@"callHangupDelay"]) self.vaultCallHangupDelay = [vault[@"callHangupDelay"] integerValue];
+        if (vault[@"callAutoReply"]) self.vaultCallAutoReplyEnabled = [vault[@"callAutoReply"] boolValue];
+        if (vault[@"callReplyDelay"]) self.vaultCallReplyDelay = [vault[@"callReplyDelay"] integerValue];
+        if (vault[@"callReplyText"]) self.vaultCallReplyText = WAStringOrEmpty(vault[@"callReplyText"]);
         if ([vault[@"hiddenSessions"] isKindOfClass:[NSArray class]]) {
             NSMutableArray *arr = [NSMutableArray array];
             for (id x in vault[@"hiddenSessions"]) {

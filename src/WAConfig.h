@@ -82,6 +82,11 @@ typedef NS_ENUM(NSInteger, WAVaultNotifyMode) {
 @property (nonatomic, assign) NSInteger vaultNotifyBackground;     // 后台通知
 @property (nonatomic, copy) NSString *vaultFakeTitle;       // 伪装样式标题
 @property (nonatomic, copy) NSString *vaultFakeBody;        // 伪装样式正文
+@property (nonatomic, assign) BOOL vaultCallHangupEnabled;    // 密友来电自动挂断（语音/视频）
+@property (nonatomic, assign) NSInteger vaultCallHangupDelay;   // 响铃多久后自动挂断（秒）
+@property (nonatomic, assign) BOOL vaultCallAutoReplyEnabled;   // 挂断后自动回复
+@property (nonatomic, assign) NSInteger vaultCallReplyDelay;    // 挂断后多久发送回复（秒）
+@property (nonatomic, copy) NSString *vaultCallReplyText;       // 挂断回复内容
 
 + (instancetype)shared;
 - (void)load;
