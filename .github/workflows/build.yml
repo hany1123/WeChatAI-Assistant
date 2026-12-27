@@ -12,8 +12,12 @@ on:
 
 jobs:
   build:
-    # 单 runner 构建即可，避免重复消耗 macOS Actions 分钟数
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        # 公开仓库免费额度；多试几个 macOS 标准 runner 标签，谁先排到谁构建
+        runner: [macos-15-intel, macos-15, macos-14, macos-13]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
