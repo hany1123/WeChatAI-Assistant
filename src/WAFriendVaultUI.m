@@ -359,6 +359,9 @@
 #pragma mark - 密友功能设置页
 
 @interface WACallSettingsViewController : UITableViewController
+@property (nonatomic, strong) NSArray<NSArray<NSDictionary *> *> *sections;
+@property (nonatomic, strong) NSArray<NSString *> *sectionTitles;
+@property (nonatomic, strong) NSArray<NSString *> *sectionFooters;
 @end
 
 @interface WAFakeSettingsViewController : UITableViewController
