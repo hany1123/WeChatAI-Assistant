@@ -12,11 +12,8 @@ on:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-13, macos-14, macos-15]
-    runs-on: ${{ matrix.runner }}
+    # 单 runner 构建即可，避免重复消耗 macOS Actions 分钟数
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 

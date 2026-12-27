@@ -83,6 +83,7 @@ REQUIRED = [
     b'sendEvent:',
     b'setSessionPersonaId:forSession:', b'sessionPersonaId:', b'WAChatPersonaPickerViewController',
     '当前聊天人设切换'.encode('utf-16-le'), '跟随全局'.encode('utf-16-le'),
+    '[表情]'.encode('utf-16-le'), '忽略未处理消息类型'.encode('utf-16-le'),
     '密友·检测到标题三击'.encode('utf-16-le'), '密友·已 hook UIApplication sendEvent'.encode('utf-16-le'),
     b'jumpToHomeChatList',
     '密友·已跳转到微信首页聊天列表'.encode('utf-16-le'), '密友·收到运动事件'.encode('utf-16-le'),

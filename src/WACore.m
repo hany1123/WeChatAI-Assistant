@@ -435,7 +435,15 @@ NSString *WAFindCurrentChatSession(void) {
     WAConfig *cfg = WAConfig.shared;
     if (!cfg.enabled) return;
     unsigned int type = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue];
-    if (type != 1 && type != 3 && type != 43) return;
+    if (type != 1 && type != 3 && type != 43 && type != 47) {
+        static BOOL loggedUnsupported[256];
+        if (type < 256 && !loggedUnsupported[type]) {
+            loggedUnsupported[type] = YES;
+            NSString *sHint = WAStringOrEmpty(sessionHint);
+            WADiagLog(@"忽略未处理消息类型: type=%u session=%@", type, sHint);
+        }
+        return;
+    }
     if (type == 1) {
         NSString *content = WAStringOrEmpty([wrap valueForKey:@"m_nsContent"]);
         if (!content.length) return;
@@ -878,9 +886,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.11.5", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.11.5");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.11.5");
+            (mgr, regSel, @"WeChat AI 助手", @"1.11.6", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.11.6");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.11.6");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -901,7 +909,7 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.11.5（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.11.6（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
         WAInstallCrashLogger();
         WADiagLog(@"崩溃取证已启用: diag=%@", WADiagFilePath());
