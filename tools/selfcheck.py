@@ -18,7 +18,7 @@ needles = ['AsyncOnAddMsg:MsgWrap:', 'AddMsg:MsgWrap:',            'ChatRoomInfo
            '自动回复生效范围', '查看诊断日志', 'BaseMsgContentViewController', 'WAChatBarButton', '聊天页 AI 按钮切换', '自动回复默认关闭',
            'WAFriendVault', 'rebuildMainSessions',
            'updateMainSessionList', 'TopSessionByName:', '聊天详情注入结果',
-           '密友与隐藏会话', '隐藏当前聊天', '恢复全部隐藏会话', '密友功能设置', '开启密友', '选择朋友', '选择群聊', '位好友', '个群聊', '解锁密码', '请牢记密码', '忘记无法找回', 'getContactList:contactType:', 'getContactDisplayName', 'getContactByName:', 'CContactMgr', 'WAFriendVaultViewController', 'WAContactPickerViewController', '密友·读取好友列表', '密友·密友列表已更新', '密友·选择器打开', 'WAChatSessionViewController', '当前聊天设置', '自动回复当前聊天', '立即向当前聊天发起话题', '已记录的消息条数', '将当前聊天设为密友',
+           '密友与隐藏会话', '隐藏当前聊天', '恢复全部隐藏会话', '密友功能设置', '开启密友', '选择朋友', '选择群聊', '位好友', '个群聊', '解锁密码', '请牢记密码', '忘记无法找回', 'getContactList:contactType:', 'getContactList:contactType:needLoadExt:', 'getContactListByTypeExt:listType:', 'getAllContactList:listType:', 'getContactDisplayName', 'getContactByName:', 'CContactMgr', 'WAFriendVaultViewController', 'WAContactPickerViewController', '密友·读取好友列表', '密友·密友列表已更新', '密友·选择器打开', 'WAChatSessionViewController', '当前聊天设置', '自动回复当前聊天', '立即向当前聊天发起话题', '已记录的消息条数', '将当前聊天设为密友',
            '人设选择', '记忆与拟人', '主动聊天', '长回复分行发送', '学习我的说话风格',
            '内置回复人设', '文件传输助手测试', 'WAMemory', 'FormTextMsg:withText:',
            '主动发起话题', 'triggerProactiveForSession:', 'completeWithSystemPrompt:', '补拉本机历史已禁用', '模型返回内容为空',

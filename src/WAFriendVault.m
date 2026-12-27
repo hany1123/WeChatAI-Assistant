@@ -12,6 +12,7 @@
 #import "WAConfig.h"
 #import "WAConceal.h"
 #include <string.h>
+#include <stdint.h>
 
 static IMP gOrigCanShowInMainFrame = NULL;
 static NSSet<NSString *> *gWAHiddenCache = nil;
@@ -209,15 +210,15 @@ static BOOL WACanShowInMainFrameIMP(id self, SEL _cmd, id session) {
     return YES;
 }
 
-// 通讯录过滤：CContactMgr -getContactList:contactType: 返回副本，剔除隐藏/密友联系人
-static IMP gOrigGetContactList = NULL;
+// 通讯录过滤：CContactMgr 多个联系人列表 getter 都返回副本，剔除隐藏/密友联系人。
+// 8.0.75 的通讯录页不一定走 getContactList:contactType:（可能是 needLoadExt / getAllContactList
+// 等变体），所以把所有可能返回 CContact 数组的方法一起挂钩，哪个被通讯录调用都能过滤。
 static __thread BOOL tWABypassContactFilter = NO;
+typedef struct { SEL sel; IMP orig; } WAContactListOrigRec;
+static WAContactListOrigRec gWAContactListOrigs[16];
+static int gWAContactListOrigCount = 0;
 
-static NSArray *WAGetContactListFilteredIMP(id self, SEL _cmd, unsigned int listType, unsigned int contactType) {
-    NSArray *list = nil;
-    if (gOrigGetContactList) {
-        list = ((id (*)(id, SEL, unsigned int, unsigned int))gOrigGetContactList)(self, _cmd, listType, contactType);
-    }
+static NSArray *WAFilterContactList(NSArray *list, SEL cmd) {
     if (tWABypassContactFilter || ![list isKindOfClass:[NSArray class]] || !list.count) return list;
     @try {
         NSSet<NSString *> *hidden = [WAFriendVault effectiveHiddenSessions];
@@ -230,13 +231,26 @@ static NSArray *WAGetContactListFilteredIMP(id self, SEL _cmd, unsigned int list
             [out addObject:c];
         }
         if (removed) {
-            WADiagLog(@"密友·通讯录过滤 %lu 项 (type=%u)", (unsigned long)removed, listType);
+            WADiagLog(@"密友·通讯录过滤 %lu 项 (%s)", (unsigned long)removed, sel_getName(cmd));
             return out;
         }
     } @catch (NSException *e) {
         WADiagLog(@"密友·通讯录过滤异常: %@", e.reason);
     }
     return list;
+}
+
+// 所有被挂钩的列表方法参数均为 0~3 个整型/布尔参数，用通用寄存器签名转发即可。
+static NSArray *WAGenericContactListFilterIMP(id self, SEL _cmd, uintptr_t a1, uintptr_t a2, uintptr_t a3) {
+    IMP orig = NULL;
+    for (int i = 0; i < gWAContactListOrigCount; i++) {
+        if (sel_isEqual(_cmd, gWAContactListOrigs[i].sel)) { orig = gWAContactListOrigs[i].orig; break; }
+    }
+    NSArray *list = nil;
+    if (orig) {
+        list = ((NSArray *(*)(id, SEL, uintptr_t, uintptr_t, uintptr_t))orig)(self, _cmd, a1, a2, a3);
+    }
+    return WAFilterContactList(list, _cmd);
 }
 
 // 记录通讯录数据逻辑实例（ContactsDataLogic）及其 delegate（ContactsViewController），
@@ -454,20 +468,36 @@ static void WAReloadContactsIMP(id self, SEL _cmd) {
     } else {
         WADiagLog(@"密友·跳过 canShowInMainFrame: (签名 %s)", enc ?: "nil");
     }
-    // 通讯录隐藏：hook CContactMgr -getContactList:contactType:
+    // 通讯录隐藏：hook CContactMgr 所有可能返回联系人数组的列表方法
     Class cmCls = objc_getClass("CContactMgr");
     if (cmCls) {
-        SEL cmSel = @selector(getContactList:contactType:);
-        Method cm = class_getInstanceMethod(cmCls, cmSel);
-        if (cm) {
+        const char *cmSels[] = {
+            "getContactList:contactType:",
+            "getContactList:contactType:needLoadExt:",
+            "getContactListByTypeExt:listType:",
+            "getAllContactList:listType:",
+            "getAllContactNoExtInfoList:listType:",
+            "getAllContactNoExtInfoList:listType:typeExt:",
+            "getCustAsstContactList"
+        };
+        int hookedCount = 0;
+        for (int i = 0; i < (int)(sizeof(cmSels) / sizeof(cmSels[0])); i++) {
+            SEL cmSel = NSSelectorFromString([NSString stringWithUTF8String:cmSels[i]]);
+            Method cm = class_getInstanceMethod(cmCls, cmSel);
+            if (!cm) continue;
             IMP orig = method_getImplementation(cm);
-            if (orig && orig != (IMP)WAGetContactListFilteredIMP) {
-                gOrigGetContactList = orig;
-                method_setImplementation(cm, (IMP)WAGetContactListFilteredIMP);
-                WADiagLog(@"密友·已 hook CContactMgr getContactList:contactType:");
+            if (!orig || orig == (IMP)WAGenericContactListFilterIMP) continue;
+            if (gWAContactListOrigCount < 16) {
+                gWAContactListOrigs[gWAContactListOrigCount].sel = cmSel;
+                gWAContactListOrigs[gWAContactListOrigCount].orig = orig;
+                gWAContactListOrigCount++;
+                method_setImplementation(cm, (IMP)WAGenericContactListFilterIMP);
+                hookedCount++;
+                WADiagLog(@"密友·已 hook CContactMgr %s", cmSels[i]);
             }
-        } else {
-            WADiagLog(@"密友·CContactMgr 无 getContactList:contactType:，通讯录隐藏不可用");
+        }
+        if (!hookedCount) {
+            WADiagLog(@"密友·CContactMgr 无联系人列表方法，通讯录隐藏不可用");
         }
     }
     // 记录 ContactsDataLogic / 主动刷新通讯录 UIView 的挂钩
