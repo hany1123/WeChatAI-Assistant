@@ -9,7 +9,12 @@
 #import "WASheetUI.h"
 #import <UIKit/UIKit.h>
 
-@class WAChatPersonaPickerViewController;
+@interface WAChatPersonaPickerViewController : UITableViewController
+@property (nonatomic, copy) NSString *session;
+@property (nonatomic, strong) NSArray<WAPersona *> *presets;
+@property (nonatomic, strong) NSArray<WAPersona *> *customList;
+- (instancetype)initWithSession:(NSString *)session;
+@end
 
 @interface WAChatSessionViewController ()
 @property (nonatomic, strong) NSArray<NSArray<NSDictionary *> *> *sections;
@@ -310,12 +315,6 @@
 @end
 
 #pragma mark - 当前聊天独立人设选择
-
-@interface WAChatPersonaPickerViewController : UITableViewController
-@property (nonatomic, copy) NSString *session;
-@property (nonatomic, strong) NSArray<WAPersona *> *presets;
-@property (nonatomic, strong) NSArray<WAPersona *> *customList;
-@end
 
 @implementation WAChatPersonaPickerViewController
 
