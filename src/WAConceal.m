@@ -12,9 +12,11 @@ static BOOL gWAUnlocked = NO;
 static CFAbsoluteTime gWALastResignTime = 0;
 static IMP gWAGestureOrigMotion = NULL;
 static IMP gWANotifOrigAddRequest = NULL;
+static IMP gWAOrigWindowLayout = NULL;
 static BOOL gWAConcealInstalled = NO;
 
 static void WAWindowMotionEndedIMP(id self, SEL _cmd, UIEvent *event);
+static void WAWindowLayoutSubviewsIMP(id self, SEL _cmd);
 static void WAAddNotificationRequestIMP(id self, SEL _cmd, id request, id completion);
 static void WAOnTextFieldChangedIMP(id self, SEL _cmd, id sender);
 
@@ -28,9 +30,23 @@ static int gWATextHookCount = 0;
 
 @interface WAConceal (Private)
 + (void)checkSearchUnlockText:(NSString *)text;
++ (void)checkSearchUnlockText:(NSString *)text fromSearch:(BOOL)fromSearch;
 + (void)collectStrings:(id)obj into:(NSMutableString *)out depth:(NSInteger)depth;
 + (NSInteger)notifyModeForCurrentState;
++ (void)jumpToHomeChatList;
 @end
+
+static UITabBarController *WAFindTabBarController(UIViewController *vc, NSInteger depth) {
+    if (!vc || depth < 0) return nil;
+    if ([vc isKindOfClass:[UITabBarController class]]) return (UITabBarController *)vc;
+    UITabBarController *t = WAFindTabBarController(vc.presentedViewController, depth - 1);
+    if (t) return t;
+    for (UIViewController *c in vc.childViewControllers) {
+        t = WAFindTabBarController(c, depth - 1);
+        if (t) return t;
+    }
+    return nil;
+}
 
 static void WAInstallSearchTextHook(const char *clsName, const char *selName) {
     Class cls = objc_getClass(clsName);
@@ -120,9 +136,12 @@ static char kWATripleTapKey;
         if (!w) return;
         CGPoint p = [g locationInView:w];
         if (p.y > 200) return; // 仅顶部导航标题区域
-        if (![WATripleTapHelper point:p hitsWeChatTitleInView:w depth:6]) return;
         WAConfig *cfg = WAConfig.shared;
         if (!cfg.vaultEnabled || ![WAConceal isConcealed]) return;
+        if (![WATripleTapHelper point:p hitsWeChatTitleInView:w depth:6]) {
+            WADiagLog(@"密友·三击未命中「微信」标题 (y=%.0f 窗口=%@)", p.y, NSStringFromClass([w class]));
+            return;
+        }
         WADiagLog(@"密友·检测到标题三击，尝试恢复密友显示");
         [WAConceal authenticateWithCompletion:^(BOOL ok) {
             if (ok) {
@@ -215,18 +234,35 @@ static char kWATripleTapKey;
             if (!text.length) {
                 @try { text = [obj valueForKey:@"text"]; } @catch (NSException *e) {}
             }
-            [WAConceal checkSearchUnlockText:text];
+            [WAConceal checkSearchUnlockText:text fromSearch:YES];
         }
     }];
-    // 7) 顶部标题「微信」三击恢复显示：给 key window 挂三击手势
+    // 7) 顶部标题「微信」三击恢复显示：给窗口挂三击手势。
+    //    主窗口可能在插件加载前已创建、或不在 connectedScenes 枚举结果里，
+    //    所以再 hook UIWindow -layoutSubviews，任何窗口一布局就补挂手势。
     [WATripleTapHelper attachAll];
+    Class winCls = [UIWindow class];
+    Method layoutM = class_getInstanceMethod(winCls, @selector(layoutSubviews));
+    if (layoutM && method_getImplementation(layoutM) != (IMP)WAWindowLayoutSubviewsIMP) {
+        const char *lenc = method_getTypeEncoding(layoutM);
+        gWAOrigWindowLayout = method_getImplementation(layoutM);
+        if (!class_addMethod(winCls, @selector(layoutSubviews), (IMP)WAWindowLayoutSubviewsIMP, lenc)) {
+            method_setImplementation(layoutM, (IMP)WAWindowLayoutSubviewsIMP);
+        }
+        WADiagLog(@"密友·已 hook UIWindow layoutSubviews(补挂标题三击)");
+    }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [WATripleTapHelper attachAll];
     });
     [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:[NSOperationQueue mainQueue]
                 usingBlock:^(NSNotification *note) { [WATripleTapHelper attachAll]; }];
     [nc addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:[NSOperationQueue mainQueue]
-                usingBlock:^(NSNotification *note) { [WATripleTapHelper attachAll]; }];
+                usingBlock:^(NSNotification *note) {
+        if ([note.object isKindOfClass:[UIWindow class]]) {
+            [[WATripleTapHelper shared] attachToWindow:(UIWindow *)note.object];
+        }
+        [WATripleTapHelper attachAll];
+    }];
     WADiagLog(@"密友·隐藏态引擎已安装(摇一摇=%@ 离开前台=%@ 通知=%d)",
               WAConfig.shared.vaultShakeHide ? @"开" : @"关",
               WAConfig.shared.vaultHideOnResign ? @"开" : @"关",
@@ -262,9 +298,53 @@ static char kWATripleTapKey;
     WADiagLog(@"密友·临时解锁(%@)", reason ?: @"");
 }
 
+// 搜索框匹配密码后：关闭搜索/弹层，切回微信 Tab 根聊天列表
++ (void)jumpToHomeChatList {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            UIWindow *win = nil;
+            for (UIWindow *w in UIApplication.sharedApplication.windows) {
+                if (w.isKeyWindow) { win = w; break; }
+            }
+            if (!win) win = UIApplication.sharedApplication.windows.firstObject;
+            UIViewController *root = win.rootViewController;
+            if (!root) {
+                WADiagLog(@"密友·跳转首页失败: 无根控制器");
+                return;
+            }
+            if (root.presentedViewController) {
+                [root dismissViewControllerAnimated:NO completion:nil];
+            }
+            if ([root isKindOfClass:[UINavigationController class]]) {
+                [(UINavigationController *)root popToRootViewControllerAnimated:NO];
+            }
+            UITabBarController *tab = WAFindTabBarController(win.rootViewController, 4);
+            if (tab) {
+                if (tab.selectedIndex != 0) tab.selectedIndex = 0;
+                UIViewController *sel = tab.selectedViewController;
+                if ([sel isKindOfClass:[UINavigationController class]]) {
+                    [(UINavigationController *)sel popToRootViewControllerAnimated:NO];
+                }
+                WADiagLog(@"密友·已跳转到微信首页聊天列表(tab=%lu)", (unsigned long)tab.selectedIndex);
+            } else {
+                WADiagLog(@"密友·未找到主 TabBar，已尝试返回根界面");
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [WAFriendVault refreshMainSessionList];
+            });
+        } @catch (NSException *e) {
+            WADiagLog(@"密友·跳转首页异常: %@", e.reason);
+        }
+    });
+}
+
 #pragma mark - 搜索框输入密码解锁
 
 + (void)checkSearchUnlockText:(NSString *)text {
+    [self checkSearchUnlockText:text fromSearch:NO];
+}
+
++ (void)checkSearchUnlockText:(NSString *)text fromSearch:(BOOL)fromSearch {
     @try {
         WAConfig *cfg = WAConfig.shared;
         if (!cfg.vaultEnabled || gWAUnlocked) return;
@@ -276,15 +356,10 @@ static char kWATripleTapKey;
             }
             return;
         }
-        WADiagLog(@"密友·搜索框输入解锁密码，尝试显示密友列表");
-        // 开启 Face ID 时需要先通过身份校验
-        [self authenticateWithCompletion:^(BOOL ok) {
-            if (ok) {
-                [WAConceal unlockTemporarily:@"搜索框输入密码"];
-            } else {
-                WADiagLog(@"密友·Face ID 校验未通过，保持隐藏");
-            }
-        }];
+        WADiagLog(@"密友·搜索框输入解锁密码，尝试显示密友列表(fromSearch=%d)", fromSearch);
+        // 密码校验已通过：不再要求 Face ID，直接恢复；来自搜索框时再跳回微信首页聊天列表
+        [WAConceal unlockTemporarily:@"搜索框输入密码"];
+        if (fromSearch) [WAConceal jumpToHomeChatList];
     } @catch (NSException *e) {}
 }
 
@@ -464,7 +539,7 @@ static void WAExtractAndCheckSearchText(id self, id sender, NSString *tag) {
     if (lastSeen && [lastSeen isEqualToString:text] && now - lastTime < 0.05) return;
     lastSeen = text;
     lastTime = now;
-    [WAConceal checkSearchUnlockText:text];
+    [WAConceal checkSearchUnlockText:text fromSearch:YES];
     (void)tag;
 }
 
@@ -485,17 +560,43 @@ static void WAOnTextFieldChangedIMP(id self, SEL _cmd, id sender) {
 
 static void WAWindowMotionEndedIMP(id self, SEL _cmd, UIEvent *event) {
     @try {
-        if (event && event.type == UIEventTypeMotion && event.subtype == UIEventSubtypeMotionShake) {
+        if (event && event.type == UIEventTypeMotion) {
             WAConfig *cfg = WAConfig.shared;
-            if (cfg.vaultEnabled && cfg.vaultShakeHide) {
-                WADiagLog(@"密友·检测到摇一摇");
-                [WAConceal lockNow:@"摇一摇"];
+            if (cfg.vaultEnabled) {
+                WADiagLog(@"密友·收到运动事件 subtype=%ld", (long)event.subtype);
+            }
+            if (event.subtype == UIEventSubtypeMotionShake && cfg.vaultEnabled && cfg.vaultShakeHide) {
+                static CFAbsoluteTime lastShake = 0;
+                CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+                if (now - lastShake > 1.0) {
+                    lastShake = now;
+                    WADiagLog(@"密友·检测到摇一摇");
+                    // 不在运动事件回调里同步重建会话/刷新界面，避免重入宿主 UI 导致闪退
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        @try {
+                            [WAConceal lockNow:@"摇一摇"];
+                        } @catch (NSException *e) {
+                            WADiagLog(@"密友·摇一摇隐藏异常: %@", e.reason);
+                        }
+                    });
+                }
             }
         }
     } @catch (NSException *e) {}
     if (gWAGestureOrigMotion) {
         ((void (*)(id, SEL, UIEvent *))gWAGestureOrigMotion)(self, _cmd, event);
     }
+}
+
+static void WAWindowLayoutSubviewsIMP(id self, SEL _cmd) {
+    if (gWAOrigWindowLayout) {
+        ((void (*)(id, SEL))gWAOrigWindowLayout)(self, _cmd);
+    }
+    @try {
+        if ([(id)self isKindOfClass:[UIWindow class]]) {
+            [[WATripleTapHelper shared] attachToWindow:(UIWindow *)self];
+        }
+    } @catch (NSException *e) {}
 }
 
 static void WAAddNotificationRequestIMP(id self, SEL _cmd, id request, id completion) {

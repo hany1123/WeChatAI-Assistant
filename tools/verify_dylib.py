@@ -82,6 +82,10 @@ REQUIRED = [
     '密友·已记录通讯录数据逻辑(reloadContacts'.encode('utf-16-le'),
     b'UITapGestureRecognizer', b'handleTripleTap:', b'hitsWeChatTitleInView',
     '密友·检测到标题三击'.encode('utf-16-le'), '密友·已安装标题三击手势'.encode('utf-16-le'),
+    b'jumpToHomeChatList', b'WAFindTabBarController', b'UIWindowDidBecomeKeyNotification',
+    '密友·已跳转到微信首页聊天列表'.encode('utf-16-le'), '密友·收到运动事件'.encode('utf-16-le'),
+    '密友·已 hook UIWindow layoutSubviews'.encode('utf-16-le'), '密友·跳转首页异常'.encode('utf-16-le'),
+    '密友·三击未命中'.encode('utf-16-le'),
 ]
 
 def main(path):
