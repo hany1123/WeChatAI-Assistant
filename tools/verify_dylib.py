@@ -80,12 +80,11 @@ REQUIRED = [
     b'UITextViewTextDidChangeNotification',
     '密友·已 hook 搜索文本回调'.encode('utf-16-le'), '密友·搜索输入与密码长度一致但不匹配'.encode('utf-16-le'),
     '密友·已记录通讯录数据逻辑(reloadContacts'.encode('utf-16-le'),
-    b'UITapGestureRecognizer', b'handleTripleTap:', b'hitsWeChatTitleInView',
-    '密友·检测到标题三击'.encode('utf-16-le'), '密友·已安装标题三击手势'.encode('utf-16-le'),
-    b'jumpToHomeChatList', b'UIWindowDidBecomeKeyNotification',
+    b'sendEvent:',
+    '密友·检测到标题三击'.encode('utf-16-le'), '密友·已 hook UIApplication sendEvent'.encode('utf-16-le'),
+    b'jumpToHomeChatList',
     '密友·已跳转到微信首页聊天列表'.encode('utf-16-le'), '密友·收到运动事件'.encode('utf-16-le'),
-    '密友·已 hook UIWindow layoutSubviews'.encode('utf-16-le'), '密友·跳转首页异常'.encode('utf-16-le'),
-    '密友·三击未命中'.encode('utf-16-le'),
+    '密友·跳转首页: root='.encode('utf-16-le'), '密友·跳转首页异常'.encode('utf-16-le'),
 ]
 
 def main(path):
