@@ -313,8 +313,7 @@ static void WAInstallSearchTextHook(const char *clsName, const char *selName) {
     if (!t) return;
     UIWindow *w = t.window;
     if (!w) return;
-    CGPoint p = [t locationInWindow];
-    CGPoint sp = [w convertPoint:p toWindow:nil];
+    CGPoint sp = [t locationInView:nil];
     CGFloat sw = UIScreen.mainScreen.bounds.size.width;
     if (sw <= 0) sw = 390;
     if (sp.y < 0 || sp.y > 170) return;
