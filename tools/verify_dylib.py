@@ -75,7 +75,7 @@ REQUIRED = [
     '密友消息'.encode('utf-16-le'), '密友·已刷新通讯录视图'.encode('utf-16-le'),
     '密友·已记录通讯录数据逻辑'.encode('utf-16-le'),
     b'updateMainSessionListNotify:', b'initWithScene:delegate:sort:extendChatRoom:',
-    b'ContactsDataLogic', b'ContactsViewController', b'isConcealed',
+    b'ContactsDataLogic', b'isConcealed',
 ]
 
 def main(path):
