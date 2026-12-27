@@ -19,6 +19,7 @@ static NSMutableSet<NSString *> *gWAUntoppedSessions = nil;
 static NSHashTable *gWAContactLogics = nil;    // weak refs to ContactsDataLogic
 static NSHashTable *gWAContactDelegates = nil; // weak refs to ContactsViewController 等 delegate
 static IMP gOrigContactsLogicInit = NULL;
+static IMP gOrigContactsReload = NULL;
 
 static NSString *WASessionIdFromObjectDepth(id obj, NSInteger depth) {
     if (!obj || obj == [NSNull null] || depth > 4) return nil;
@@ -257,6 +258,28 @@ static id WAContactsLogicInitIMP(id self, SEL _cmd, long scene, id delegate, lon
     return result;
 }
 
+// 每次 ContactsDataLogic reloadContacts 时记录实例与其 m_delegate（捕获启动早期已创建、
+// 没走到 init hook 的实例）。
+static void WAReloadContactsIMP(id self, SEL _cmd) {
+    if (gOrigContactsReload) {
+        ((void (*)(id, SEL))gOrigContactsReload)(self, _cmd);
+    }
+    @try {
+        if (!gWAContactLogics) gWAContactLogics = [NSHashTable weakObjectsHashTable];
+        if (!gWAContactDelegates) gWAContactDelegates = [NSHashTable weakObjectsHashTable];
+        BOOL isNew = ![gWAContactLogics containsObject:self];
+        [gWAContactLogics addObject:self];
+        id del = nil;
+        if ([self respondsToSelector:NSSelectorFromString(@"m_delegate")]) {
+            del = ((id (*)(id, SEL))objc_msgSend)(self, NSSelectorFromString(@"m_delegate"));
+        }
+        if (del) [gWAContactDelegates addObject:del];
+        if (isNew) {
+            WADiagLog(@"密友·已记录通讯录数据逻辑(reloadContacts delegate=%@)", del ? NSStringFromClass([del class]) : @"nil");
+        }
+    } @catch (NSException *e) {}
+}
+
 @interface WAFriendVault ()
 + (id)favoriteTopTarget;
 + (void)invalidateHiddenCache;
@@ -457,6 +480,12 @@ static id WAContactsLogicInitIMP(id self, SEL _cmd, long scene, id delegate, lon
             method_setImplementation(im, (IMP)WAContactsLogicInitIMP);
             WADiagLog(@"密友·已 hook ContactsDataLogic initWithScene:delegate:sort:extendChatRoom:");
         }
+        Method rm = class_getInstanceMethod(cdl, @selector(reloadContacts));
+        if (rm && method_getImplementation(rm) != (IMP)WAReloadContactsIMP) {
+            gOrigContactsReload = method_getImplementation(rm);
+            method_setImplementation(rm, (IMP)WAReloadContactsIMP);
+            WADiagLog(@"密友·已 hook ContactsDataLogic reloadContacts");
+        }
     }
     // 启动后兜底：刷一次会话列表，并取消 v1.10.0 遗留的「密友置顶」记录
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -469,12 +498,19 @@ static id WAContactsLogicInitIMP(id self, SEL _cmd, long scene, id delegate, lon
     void (^work)(void) = ^{
         @try {
             NSArray *logics = gWAContactLogics ? [[gWAContactLogics allObjects] copy] : @[];
-            NSArray *delegates = gWAContactDelegates ? [[gWAContactDelegates allObjects] copy] : @[];
             for (id logic in logics) {
                 if ([logic respondsToSelector:@selector(reloadContacts)]) {
                     ((void (*)(id, SEL))objc_msgSend)(logic, @selector(reloadContacts));
                 }
+                if ([logic respondsToSelector:NSSelectorFromString(@"m_delegate")]) {
+                    id del = ((id (*)(id, SEL))objc_msgSend)(logic, NSSelectorFromString(@"m_delegate"));
+                    if (del) {
+                        if (!gWAContactDelegates) gWAContactDelegates = [NSHashTable weakObjectsHashTable];
+                        [gWAContactDelegates addObject:del];
+                    }
+                }
             }
+            NSArray *delegates = gWAContactDelegates ? [[gWAContactDelegates allObjects] copy] : @[];
             for (id d in delegates) {
                 if ([d respondsToSelector:@selector(onContactsDataChange)]) {
                     ((void (*)(id, SEL))objc_msgSend)(d, @selector(onContactsDataChange));

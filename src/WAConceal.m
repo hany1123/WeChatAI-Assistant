@@ -15,12 +15,44 @@ static BOOL gWAConcealInstalled = NO;
 
 static void WAWindowMotionEndedIMP(id self, SEL _cmd, UIEvent *event);
 static void WAAddNotificationRequestIMP(id self, SEL _cmd, id request, id completion);
+static void WAOnTextFieldChangedIMP(id self, SEL _cmd, id sender);
+
+typedef struct {
+    const char *cls;
+    const char *sel;
+    IMP orig;
+} WATextHookRec;
+static WATextHookRec gWATextHooks[8];
+static int gWATextHookCount = 0;
 
 @interface WAConceal (Private)
 + (void)checkSearchUnlockText:(NSString *)text;
 + (void)collectStrings:(id)obj into:(NSMutableString *)out depth:(NSInteger)depth;
 + (NSInteger)notifyModeForCurrentState;
 @end
+
+static void WAInstallSearchTextHook(const char *clsName, const char *selName) {
+    Class cls = objc_getClass(clsName);
+    if (!cls) {
+        WADiagLog(@"密友·未找到搜索类 %s，文本捕获跳过", clsName);
+        return;
+    }
+    SEL sel = NSSelectorFromString([NSString stringWithUTF8String:selName]);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) {
+        WADiagLog(@"密友·%s 无 %s，文本捕获跳过", clsName, selName);
+        return;
+    }
+    IMP orig = method_getImplementation(m);
+    if (orig == (IMP)WAOnTextFieldChangedIMP) return;
+    if (gWATextHookCount >= 8) return;
+    gWATextHooks[gWATextHookCount].cls = clsName;
+    gWATextHooks[gWATextHookCount].sel = selName;
+    gWATextHooks[gWATextHookCount].orig = orig;
+    gWATextHookCount++;
+    method_setImplementation(m, (IMP)WAOnTextFieldChangedIMP);
+    WADiagLog(@"密友·已 hook 搜索文本回调 %s %s", clsName, selName);
+}
 
 @implementation WAConceal
 
@@ -74,6 +106,37 @@ static void WAAddNotificationRequestIMP(id self, SEL _cmd, id request, id comple
         if (![obj isKindOfClass:[UITextField class]]) return;
         [WAConceal checkSearchUnlockText:((UITextField *)obj).text];
     }];
+    // 5) 微信主搜索页的搜索框是宿主自定义输入控件（不是 UITextField，
+    //    键盘输入不会发 UITextFieldTextDidChangeNotification），所以还要 hook
+    //    搜索页的文本变化回调来读取搜索文本。
+    WAInstallSearchTextHook("FTSHomeViewController", "onTextFieldChanged:");
+    WAInstallSearchTextHook("FTSDetailResultViewController", "onTextFieldChanged:");
+    WAInstallSearchTextHook("ContactsSearchController", "onTextFieldChanged:");
+    WAInstallSearchTextHook("WCSearchBar", "onTextFieldChanged:");
+    // 6) 兜底：UITextView / UISearchBar 文本变化通知
+    [nc addObserverForName:UITextViewTextDidChangeNotification object:nil queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        id obj = note.object;
+        if ([obj isKindOfClass:[UITextView class]]) {
+            [WAConceal checkSearchUnlockText:((UITextView *)obj).text];
+        }
+    }];
+    [nc addObserverForName:UISearchBarTextDidChangeNotification object:nil queue:[NSOperationQueue mainQueue]
+                usingBlock:^(NSNotification *note) {
+        id obj = note.object;
+        if ([obj isKindOfClass:[UISearchBar class]]) {
+            UITextField *tf = nil;
+            @try { tf = [obj valueForKey:@"searchField"]; } @catch (NSException *e) {}
+            if (![tf isKindOfClass:[UITextField class]]) {
+                @try { tf = [obj valueForKey:@"textField"]; } @catch (NSException *e) {}
+            }
+            NSString *text = [tf isKindOfClass:[UITextField class]] ? tf.text : nil;
+            if (!text.length) {
+                @try { text = [obj valueForKey:@"text"]; } @catch (NSException *e) {}
+            }
+            [WAConceal checkSearchUnlockText:text];
+        }
+    }];
     WADiagLog(@"密友·隐藏态引擎已安装(摇一摇=%@ 离开前台=%@ 通知=%d)",
               WAConfig.shared.vaultShakeHide ? @"开" : @"关",
               WAConfig.shared.vaultHideOnResign ? @"开" : @"关",
@@ -117,7 +180,12 @@ static void WAAddNotificationRequestIMP(id self, SEL _cmd, id request, id comple
         if (!cfg.vaultEnabled || gWAUnlocked) return;
         NSString *pw = cfg.vaultPassword;
         if (!pw.length || !text.length) return;
-        if (![text isEqualToString:pw]) return;
+        if (![text isEqualToString:pw]) {
+            if (text.length == pw.length) {
+                WADiagLog(@"密友·搜索输入与密码长度一致但不匹配(len=%lu)", (unsigned long)text.length);
+            }
+            return;
+        }
         WADiagLog(@"密友·搜索框输入解锁密码，尝试显示密友列表");
         // 开启 Face ID 时需要先通过身份校验
         [self authenticateWithCompletion:^(BOOL ok) {
@@ -275,6 +343,55 @@ static void WAAddNotificationRequestIMP(id self, SEL _cmd, id request, id comple
 @end
 
 #pragma mark - C hooks
+
+static void WAExtractAndCheckSearchText(id self, id sender, NSString *tag) {
+    NSString *text = nil;
+    @try {
+        if (self && [self respondsToSelector:NSSelectorFromString(@"searchBarText")]) {
+            id v = ((id (*)(id, SEL))objc_msgSend)(self, NSSelectorFromString(@"searchBarText"));
+            if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length) text = (NSString *)v;
+        }
+    } @catch (NSException *e) {}
+    if (!text.length && sender) {
+        @try {
+            if ([sender respondsToSelector:@selector(text)]) {
+                id v = ((id (*)(id, SEL))objc_msgSend)(sender, @selector(text));
+                if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length) text = (NSString *)v;
+            }
+        } @catch (NSException *e) {}
+    }
+    if (!text.length && sender) {
+        @try {
+            id v = [sender valueForKey:@"text"];
+            if ([v isKindOfClass:[NSString class]] && ((NSString *)v).length) text = (NSString *)v;
+        } @catch (NSException *e) {}
+    }
+    if (!text.length) return;
+    // 防止同一文本（如 markedText / 通知重复回调）反复触发
+    static NSString *lastSeen = nil;
+    static NSTimeInterval lastTime = 0;
+    NSTimeInterval now = CFAbsoluteTimeGetCurrent();
+    if (lastSeen && [lastSeen isEqualToString:text] && now - lastTime < 0.05) return;
+    lastSeen = text;
+    lastTime = now;
+    [WAConceal checkSearchUnlockText:text];
+    (void)tag;
+}
+
+static void WAOnTextFieldChangedIMP(id self, SEL _cmd, id sender) {
+    for (int i = 0; i < gWATextHookCount; i++) {
+        SEL hooked = NSSelectorFromString([NSString stringWithUTF8String:gWATextHooks[i].sel]);
+        if (hooked && sel_isEqual(_cmd, hooked)) {
+            Class c = objc_getClass(gWATextHooks[i].cls);
+            if (c && [self isKindOfClass:c]) {
+                IMP orig = gWATextHooks[i].orig;
+                if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, sender);
+                break;
+            }
+        }
+    }
+    @try { WAExtractAndCheckSearchText(self, sender, @"搜索页"); } @catch (NSException *e) {}
+}
 
 static void WAWindowMotionEndedIMP(id self, SEL _cmd, UIEvent *event) {
     @try {
