@@ -101,7 +101,7 @@ static char kWATripleTapKey;
     return YES;
 }
 + (BOOL)point:(CGPoint)p hitsWeChatTitleInView:(UIView *)view depth:(NSInteger)depth {
-    if (!view || depth < 0 || !view.userInteractionEnabled && depth == 0) return NO;
+    if (!view || depth < 0 || (!view.userInteractionEnabled && depth == 0)) return NO;
     if ([view isKindOfClass:[UITabBar class]]) return NO;
     CGPoint lp = [view convertPoint:p fromView:nil];
     if (!CGRectContainsPoint(view.bounds, lp)) return NO;
@@ -202,7 +202,7 @@ static char kWATripleTapKey;
             [WAConceal checkSearchUnlockText:((UITextView *)obj).text];
         }
     }];
-    [nc addObserverForName:UISearchBarTextDidChangeNotification object:nil queue:[NSOperationQueue mainQueue]
+    [nc addObserverForName:@"UISearchBarTextDidChangeNotification" object:nil queue:[NSOperationQueue mainQueue]
                 usingBlock:^(NSNotification *note) {
         id obj = note.object;
         if ([obj isKindOfClass:[UISearchBar class]]) {
