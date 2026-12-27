@@ -6,6 +6,7 @@
 #import "WASheetUI.h"
 #import "WAFriendVault.h"
 #import "WAFriendVaultUI.h"
+#import "WAConceal.h"
 #import "WAMemory.h"
 
 static const NSInteger kWAFloatingTag = 22016;
@@ -221,18 +222,17 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 }
 
 - (void)buildModel {
-    self.sectionTitles = @[@"模型与接口", @"自动回复", @"人设", @"记忆与拟人", @"主动聊天", @"上下文与总结", @"工具", @"密友与隐藏会话"];
-    self.sectionFooters = @[
+    NSMutableArray<NSString *> *titles = [NSMutableArray arrayWithArray:@[@"模型与接口", @"自动回复", @"人设", @"记忆与拟人", @"主动聊天", @"上下文与总结", @"工具"]];
+    NSMutableArray<NSString *> *footers = [NSMutableArray arrayWithArray:@[
         @"支持 OpenAI 兼容接口（DeepSeek、中转站、自建服务等）。Key 仅保存在本机 WeChatAI/config.json。",
         @"自动回复默认关闭：先在聊天页右上角点 AI 按钮（或聊天详情开关）逐个会话开启。提示：在「文件传输助手」里开启后，你发给自己的消息也会被当作对方消息来测试。",
         @"人设决定说话风格；配合「模仿我的说话风格」会更贴近你本人的口吻。\n说话风格画像、学习风格、查看/清空当前会话记忆等只针对单个聊天的设置，请点聊天页右上角 AI 按钮进入「当前聊天设置」。",
         @"开启长期记忆后，AI 会记住对方的关键信息；每 3 轮自动更新一次。",
         @"仅在微信前台且处于 8:00–23:00 时检查；距上次聊天超过设定时长才主动发一句，每会话每日有上限。",
         @"控制 AI 理解上下文所需的历史消息与聊天总结。\n立即总结、查看已记录条数、清空聊天记录等当前聊天专属操作，请点聊天页右上角 AI 按钮进入「当前聊天设置」。",
-        @"全局工具与诊断信息。",
-        @"密友：开启后密友/密群会话从首页隐藏；支持从好友列表、群聊列表多选，并设置解锁密码。"
-    ];
-    self.sections = @[
+        @"全局工具与诊断信息。"
+    ]];
+    NSMutableArray<NSArray<NSDictionary *> *> *sections = [NSMutableArray arrayWithArray:@[
         @[
             [self row:@"enable" type:@"sw" title:@"启用插件"],
             [self row:@"baseURL" type:@"val" title:@"API 地址"],
@@ -284,11 +284,26 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
             [self row:@"exportConfig" type:@"val" title:@"导出配置 JSON"],
             [self row:@"reloadConfig" type:@"val" title:@"重新加载配置文件"],
             [self row:@"viewDiag" type:@"val" title:@"查看诊断日志"]
-        ],
-        @[
-            [self row:@"vaultPage" type:@"val" title:@"密友功能设置"]
         ]
-    ];
+    ]];
+    // 密友隐藏态下连同「密友与隐藏会话」整节隐藏，临时解锁后才恢复显示
+    if (![WAConceal isConcealed]) {
+        [titles addObject:@"密友与隐藏会话"];
+        [footers addObject:@"密友：开启后密友/密群会话从首页隐藏；支持从好友列表、群聊列表多选，并设置解锁密码。"];
+        [sections addObject:@[
+            [self row:@"vaultPage" type:@"val" title:@"密友功能设置"]
+        ]];
+    }
+    self.sectionTitles = [titles copy];
+    self.sectionFooters = [footers copy];
+    self.sections = [sections copy];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self buildModel];
+    [self.tableView reloadData];
+    [self updateHeader];
 }
 
 - (void)refresh {

@@ -5,6 +5,7 @@
 #import "WAHistory.h"
 #import "WAMemory.h"
 #import "WAFriendVault.h"
+#import "WAConceal.h"
 #import "WASheetUI.h"
 #import <UIKit/UIKit.h>
 
@@ -49,14 +50,13 @@
 - (void)buildModel {
     NSString *display = [WAFriendVault displayNameForSession:self.session];
     if (!display.length) display = self.session ?: @"";
-    self.sectionTitles = @[@"当前聊天", @"记忆与风格", @"主动与总结", @"密友与隐藏"];
-    self.sectionFooters = @[
+    NSMutableArray<NSString *> *titles = [NSMutableArray arrayWithArray:@[@"当前聊天", @"记忆与风格", @"主动与总结"]];
+    NSMutableArray<NSString *> *footers = [NSMutableArray arrayWithArray:@[
         [NSString stringWithFormat:@"当前会话：%@", display ?: @""],
         @"说话风格画像和长期记忆都只属于当前这个聊天，不会影响其他会话。",
-        @"仅在微信前台且处于 8:00–23:00 时检查；主动消息每会话每日有上限。",
-        @"开启密友后，加入密友列表的会话会从微信首页会话列表隐藏；隐藏会话同样只在首页隐藏，聊天记录不受影响。"
-    ];
-    self.sections = @[
+        @"仅在微信前台且处于 8:00–23:00 时检查；主动消息每会话每日有上限。"
+    ]];
+    NSMutableArray<NSArray<NSDictionary *> *> *sections = [NSMutableArray arrayWithArray:@[
         @[
             [self row:@"sessionAutoReply" type:@"sw" title:@"自动回复当前聊天"],
             [self row:@"sessionWhitelist" type:@"val" title:@"允许当前聊天自动回复"]
@@ -72,12 +72,26 @@
             [self row:@"triggerProactive" type:@"val" title:@"立即向当前聊天发起话题"],
             [self row:@"summarizeCurrent" type:@"val" title:@"立即总结当前聊天"],
             [self row:@"clearCurrent" type:@"val" title:@"清空当前聊天记录"]
-        ],
-        @[
+        ]
+    ]];
+    // 密友隐藏态下不显示「密友与隐藏」入口，临时解锁（搜索框密码/Face ID）后才恢复
+    if (![WAConceal isConcealed]) {
+        [titles addObject:@"密友与隐藏"];
+        [footers addObject:@"开启密友后，加入密友列表的会话会从微信首页会话列表隐藏；隐藏会话同样只在首页隐藏，聊天记录不受影响。"];
+        [sections addObject:@[
             [self row:@"favCurrent" type:@"val" title:@"将当前聊天设为密友"],
             [self row:@"hideCurrent" type:@"val" title:@"隐藏当前聊天"]
-        ]
-    ];
+        ]];
+    }
+    self.sectionTitles = [titles copy];
+    self.sectionFooters = [footers copy];
+    self.sections = [sections copy];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self buildModel];
+    [self.tableView reloadData];
 }
 
 #pragma mark Table
