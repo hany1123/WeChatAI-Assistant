@@ -38,7 +38,7 @@ REQUIRED = [
     '人设选择'.encode('utf-16-le'), '记忆与拟人'.encode('utf-16-le'), '主动聊天'.encode('utf-16-le'),
     b'TopSessionByName:', b'vaultHiddenSessions', b'vaultFavoriteSessions',
     b'MainSessionMgr', b'favoriteTopTarget', b'canShowInMainFrame:', b'UntopSessionByName:',
-    'MMNewSessionMgr'.encode('utf-16-le'),
+    b'MMNewSessionMgr',
     '记住最近聊天会话'.encode('utf-16-le'), '当前聊天探测'.encode('utf-16-le'),
     b'WeChatAI.lastChatSession', '还没有进入过聊天'.encode('utf-16-le'),
     '密友·已 hook MainSessionMgr'.encode('utf-16-le'), '密友·取消置顶'.encode('utf-16-le'),
