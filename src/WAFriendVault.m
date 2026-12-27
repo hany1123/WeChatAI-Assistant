@@ -10,6 +10,7 @@
 // 密友 = 隐藏聊天（不置顶）；历史版本置顶过的密友会话在启动时自动取消置顶。
 #import "WAFriendVault.h"
 #import "WAConfig.h"
+#import "WAConceal.h"
 #include <string.h>
 
 static IMP gOrigCanShowInMainFrame = NULL;
@@ -204,6 +205,36 @@ static BOOL WACanShowInMainFrameIMP(id self, SEL _cmd, id session) {
     return YES;
 }
 
+// 通讯录过滤：CContactMgr -getContactList:contactType: 返回副本，剔除隐藏/密友联系人
+static IMP gOrigGetContactList = NULL;
+static __thread BOOL tWABypassContactFilter = NO;
+
+static NSArray *WAGetContactListFilteredIMP(id self, SEL _cmd, unsigned int listType, unsigned int contactType) {
+    NSArray *list = nil;
+    if (gOrigGetContactList) {
+        list = ((id (*)(id, SEL, unsigned int, unsigned int))gOrigGetContactList)(self, _cmd, listType, contactType);
+    }
+    if (tWABypassContactFilter || ![list isKindOfClass:[NSArray class]] || !list.count) return list;
+    @try {
+        NSSet<NSString *> *hidden = [WAFriendVault effectiveHiddenSessions];
+        if (!hidden.count) return list;
+        NSMutableArray *out = [NSMutableArray arrayWithCapacity:list.count];
+        NSUInteger removed = 0;
+        for (id c in list) {
+            NSString *sid = [WAFriendVault sessionIdFromObject:c];
+            if (sid.length && [hidden containsObject:sid]) { removed++; continue; }
+            [out addObject:c];
+        }
+        if (removed) {
+            WADiagLog(@"密友·通讯录过滤 %lu 项 (type=%u)", (unsigned long)removed, listType);
+            return out;
+        }
+    } @catch (NSException *e) {
+        WADiagLog(@"密友·通讯录过滤异常: %@", e.reason);
+    }
+    return list;
+}
+
 @interface WAFriendVault ()
 + (id)favoriteTopTarget;
 + (void)invalidateHiddenCache;
@@ -225,14 +256,19 @@ static BOOL WACanShowInMainFrameIMP(id self, SEL _cmd, id session) {
     @synchronized (self) {
         if (gWAHiddenCache) return gWAHiddenCache;
     }
-    WAConfig *cfg = WAConfig.shared;
-    NSMutableSet<NSString *> *set = [NSMutableSet set];
-    if (cfg.vaultHideEnabled) [set addObjectsFromArray:cfg.vaultHiddenSessions];
-    if (cfg.vaultEnabled) {
-        [set addObjectsFromArray:cfg.vaultFavoriteSessions];
-        [set addObjectsFromArray:cfg.vaultFavoriteGroups];
+    NSSet<NSString *> *snap = nil;
+    if ([WAConceal isUnlockedTemporarily]) {
+        snap = [NSSet set];
+    } else {
+        WAConfig *cfg = WAConfig.shared;
+        NSMutableSet<NSString *> *set = [NSMutableSet set];
+        if (cfg.vaultHideEnabled) [set addObjectsFromArray:cfg.vaultHiddenSessions];
+        if (cfg.vaultEnabled) {
+            [set addObjectsFromArray:cfg.vaultFavoriteSessions];
+            [set addObjectsFromArray:cfg.vaultFavoriteGroups];
+        }
+        snap = [set copy];
     }
-    NSSet<NSString *> *snap = [set copy];
     @synchronized (self) { gWAHiddenCache = snap; }
     return snap;
 }
@@ -243,10 +279,13 @@ static BOOL WACanShowInMainFrameIMP(id self, SEL _cmd, id session) {
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
     if (mgr && [mgr respondsToSelector:@selector(getContactList:contactType:)]) {
         NSArray *list = nil;
+        tWABypassContactFilter = YES;
         @try {
             list = ((id (*)(id, SEL, unsigned int, unsigned int))objc_msgSend)(mgr, @selector(getContactList:contactType:), 1u, 0u);
         } @catch (NSException *e) {
             WADiagLog(@"密友·读取好友列表异常: %@", e.reason);
+        } @finally {
+            tWABypassContactFilter = NO;
         }
         if ([list isKindOfClass:[NSArray class]]) {
             for (id c in list) {
@@ -276,9 +315,12 @@ static BOOL WACanShowInMainFrameIMP(id self, SEL _cmd, id session) {
     // 1) CContactMgr 群聊列表（listType=2 在部分版本返回群聊；结果统一按 @chatroom / 类型过滤）
     if (mgr && [mgr respondsToSelector:@selector(getContactList:contactType:)]) {
         NSArray *list = nil;
+        tWABypassContactFilter = YES;
         @try {
             list = ((id (*)(id, SEL, unsigned int, unsigned int))objc_msgSend)(mgr, @selector(getContactList:contactType:), 2u, 0u);
-        } @catch (NSException *e) {}
+        } @catch (NSException *e) {} @finally {
+            tWABypassContactFilter = NO;
+        }
         if ([list isKindOfClass:[NSArray class]]) {
             for (id c in list) {
                 NSDictionary *d = WAContactDict(c, YES);
@@ -365,6 +407,22 @@ static BOOL WACanShowInMainFrameIMP(id self, SEL _cmd, id session) {
         WADiagLog(@"密友·已 hook MainSessionMgr %ccanShowInMainFrame: enc=%s", isClassMethod ? '+' : '-', enc);
     } else {
         WADiagLog(@"密友·跳过 canShowInMainFrame: (签名 %s)", enc ?: "nil");
+    }
+    // 通讯录隐藏：hook CContactMgr -getContactList:contactType:
+    Class cmCls = objc_getClass("CContactMgr");
+    if (cmCls) {
+        SEL cmSel = @selector(getContactList:contactType:);
+        Method cm = class_getInstanceMethod(cmCls, cmSel);
+        if (cm) {
+            IMP orig = method_getImplementation(cm);
+            if (orig && orig != (IMP)WAGetContactListFilteredIMP) {
+                gOrigGetContactList = orig;
+                method_setImplementation(cm, (IMP)WAGetContactListFilteredIMP);
+                WADiagLog(@"密友·已 hook CContactMgr getContactList:contactType:");
+            }
+        } else {
+            WADiagLog(@"密友·CContactMgr 无 getContactList:contactType:，通讯录隐藏不可用");
+        }
     }
     // 启动后兜底：刷一次会话列表，并取消 v1.10.0 遗留的「密友置顶」记录
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{

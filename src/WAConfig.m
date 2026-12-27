@@ -153,6 +153,15 @@ static NSString * const kWADefaultSummaryPrompt =
     self.vaultHiddenSessions = @[];
     self.vaultFavoriteSessions = @[];
     self.vaultFavoriteGroups = @[];
+    self.vaultHideContacts = YES;
+    self.vaultShakeHide = YES;
+    self.vaultHideOnResign = YES;
+    self.vaultFaceID = NO;
+    self.vaultNotifyForeground = WAVaultNotifyDrop;
+    self.vaultNotifyFakeBackground = WAVaultNotifyDrop;
+    self.vaultNotifyBackground = WAVaultNotifyFake;
+    self.vaultFakeTitle = @"微信团队";
+    self.vaultFakeBody = @"你有一条新消息";
 }
 
 - (instancetype)init {
@@ -226,7 +235,16 @@ static NSString * const kWADefaultSummaryPrompt =
             @"password": self.vaultPassword,
             @"hiddenSessions": self.vaultHiddenSessions,
             @"favoriteSessions": self.vaultFavoriteSessions,
-            @"favoriteGroups": self.vaultFavoriteGroups
+            @"favoriteGroups": self.vaultFavoriteGroups,
+            @"hideContacts": @(self.vaultHideContacts),
+            @"shakeHide": @(self.vaultShakeHide),
+            @"hideOnResign": @(self.vaultHideOnResign),
+            @"faceID": @(self.vaultFaceID),
+            @"notifyForeground": @(self.vaultNotifyForeground),
+            @"notifyFakeBackground": @(self.vaultNotifyFakeBackground),
+            @"notifyBackground": @(self.vaultNotifyBackground),
+            @"fakeTitle": self.vaultFakeTitle ?: @"",
+            @"fakeBody": self.vaultFakeBody ?: @""
         }
     };
 }
@@ -337,6 +355,15 @@ static NSString * const kWADefaultSummaryPrompt =
         if (vault[@"hideEnabled"]) self.vaultHideEnabled = [vault[@"hideEnabled"] boolValue];
         if (vault[@"topEnabled"]) self.vaultTopEnabled = [vault[@"topEnabled"] boolValue];
         if (vault[@"password"]) self.vaultPassword = WAStringOrEmpty(vault[@"password"]);
+        if (vault[@"hideContacts"]) self.vaultHideContacts = [vault[@"hideContacts"] boolValue];
+        if (vault[@"shakeHide"]) self.vaultShakeHide = [vault[@"shakeHide"] boolValue];
+        if (vault[@"hideOnResign"]) self.vaultHideOnResign = [vault[@"hideOnResign"] boolValue];
+        if (vault[@"faceID"]) self.vaultFaceID = [vault[@"faceID"] boolValue];
+        if (vault[@"notifyForeground"]) self.vaultNotifyForeground = [vault[@"notifyForeground"] integerValue];
+        if (vault[@"notifyFakeBackground"]) self.vaultNotifyFakeBackground = [vault[@"notifyFakeBackground"] integerValue];
+        if (vault[@"notifyBackground"]) self.vaultNotifyBackground = [vault[@"notifyBackground"] integerValue];
+        if (vault[@"fakeTitle"]) self.vaultFakeTitle = WAStringOrEmpty(vault[@"fakeTitle"]);
+        if (vault[@"fakeBody"]) self.vaultFakeBody = WAStringOrEmpty(vault[@"fakeBody"]);
         if ([vault[@"hiddenSessions"] isKindOfClass:[NSArray class]]) {
             NSMutableArray *arr = [NSMutableArray array];
             for (id x in vault[@"hiddenSessions"]) {

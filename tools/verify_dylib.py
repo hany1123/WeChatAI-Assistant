@@ -63,6 +63,16 @@ REQUIRED = [
     '当前聊天设置'.encode('utf-16-le'), '自动回复当前聊天'.encode('utf-16-le'),
     '允许当前聊天自动回复'.encode('utf-16-le'), '已记录的消息条数'.encode('utf-16-le'),
     '立即向当前聊天发起话题'.encode('utf-16-le'),
+    b'WAConceal', b'motionEnded:withEvent:', b'UITextFieldTextDidChangeNotification',
+    b'addNotificationRequest:withCompletionHandler:', b'evaluatePolicy:localizedReason:reply:', b'LAContext',
+    '密友·隐藏态引擎已安装'.encode('utf-16-le'), '密友·检测到摇一摇'.encode('utf-16-le'),
+    '通知已拦截'.encode('utf-16-le'), '通知已伪装'.encode('utf-16-le'),
+    '密友·通讯录过滤'.encode('utf-16-le'), '密友·已 hook 摇一摇'.encode('utf-16-le'),
+    '密友·已 hook 通知调度'.encode('utf-16-le'), '密友·临时解锁'.encode('utf-16-le'),
+    '伪装设置'.encode('utf-16-le'), '手势与触发'.encode('utf-16-le'),
+    '完全拦截'.encode('utf-16-le'), '伪装提醒'.encode('utf-16-le'), '原生提醒'.encode('utf-16-le'),
+    '伪装样式'.encode('utf-16-le'), '微信离开前台'.encode('utf-16-le'), 'Face ID'.encode('utf-16-le'),
+    '密友消息'.encode('utf-16-le'),
 ]
 
 def main(path):

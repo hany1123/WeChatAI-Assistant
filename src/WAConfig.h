@@ -60,14 +60,28 @@
 @property (nonatomic, assign) double proactiveIdleHours;   // 会话静默多久后主动发起
 @property (nonatomic, assign) NSInteger proactiveDailyMax; // 每会话每天最多主动次数
 
-// 密友 / 隐藏会话（对齐 MiYou 密友功能）
-@property (nonatomic, assign) BOOL vaultEnabled;            // 开启密友：密友/密群会话从首页会话列表隐藏
+// 密友 / 隐藏会话（对齐 MiYou / WeZone 密友功能）
+typedef NS_ENUM(NSInteger, WAVaultNotifyMode) {
+    WAVaultNotifyDrop = 0,   // 完全拦截（不显示通知）
+    WAVaultNotifyFake = 1,   // 伪装提醒（替换为伪装样式内容）
+    WAVaultNotifyNative = 2, // 原生提醒（放行）
+};
+@property (nonatomic, assign) BOOL vaultEnabled;            // 开启密友：密友/密群会话隐藏 + 好友从通讯录隐藏 + 通知拦截/伪装
 @property (nonatomic, assign) BOOL vaultHideEnabled;
-@property (nonatomic, assign) BOOL vaultTopEnabled;
-@property (nonatomic, copy) NSString *vaultPassword;
+@property (nonatomic, assign) BOOL vaultTopEnabled;         // 历史字段（已废弃，保留兼容读取）
+@property (nonatomic, copy) NSString *vaultPassword;        // 解锁密码 / 搜索框解锁密码
 @property (nonatomic, copy) NSArray<NSString *> *vaultHiddenSessions;
 @property (nonatomic, copy) NSArray<NSString *> *vaultFavoriteSessions;
 @property (nonatomic, copy) NSArray<NSString *> *vaultFavoriteGroups;
+@property (nonatomic, assign) BOOL vaultHideContacts;       // 密友好友从通讯录隐藏（默认开）
+@property (nonatomic, assign) BOOL vaultShakeHide;          // 摇一摇立即重新隐藏（默认开）
+@property (nonatomic, assign) BOOL vaultHideOnResign;       // 离开前台/锁屏重新隐藏（默认开）
+@property (nonatomic, assign) BOOL vaultFaceID;             // 解锁时校验 Face ID（默认关）
+@property (nonatomic, assign) NSInteger vaultNotifyForeground;     // 前台通知（密友消息）
+@property (nonatomic, assign) NSInteger vaultNotifyFakeBackground; // 伪后台通知（离开前台 10 秒内）
+@property (nonatomic, assign) NSInteger vaultNotifyBackground;     // 后台通知
+@property (nonatomic, copy) NSString *vaultFakeTitle;       // 伪装样式标题
+@property (nonatomic, copy) NSString *vaultFakeBody;        // 伪装样式正文
 
 + (instancetype)shared;
 - (void)load;

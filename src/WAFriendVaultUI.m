@@ -2,6 +2,7 @@
 #import "WAFriendVaultUI.h"
 #import "WAFriendVault.h"
 #import "WAConfig.h"
+#import "WAConceal.h"
 #import <UIKit/UIKit.h>
 
 #pragma mark - 头像加载（带内存缓存）
@@ -357,6 +358,33 @@
 
 #pragma mark - 密友功能设置页
 
+@interface WAFakeSettingsViewController : UITableViewController
+@property (nonatomic, strong) NSArray<NSArray<NSDictionary *> *> *sections;
+@property (nonatomic, strong) NSArray<NSString *> *sectionTitles;
+@property (nonatomic, strong) NSArray<NSString *> *sectionFooters;
+@end
+
+@interface WAGestureSettingsViewController : UITableViewController
+@property (nonatomic, strong) NSArray<NSArray<NSDictionary *> *> *sections;
+@property (nonatomic, strong) NSArray<NSString *> *sectionTitles;
+@property (nonatomic, strong) NSArray<NSString *> *sectionFooters;
+@end
+
+static char kWAFriendVaultSwKey;
+
+static NSString *WANotifyModeName(NSInteger m) {
+    if (m == WAVaultNotifyDrop) return @"完全拦截";
+    if (m == WAVaultNotifyFake) return @"伪装提醒";
+    return @"原生提醒";
+}
+
+static NSString *WAMsgSummary(WAConfig *c) {
+    if (c.vaultNotifyForeground == WAVaultNotifyDrop && c.vaultNotifyFakeBackground == WAVaultNotifyDrop && c.vaultNotifyBackground == WAVaultNotifyDrop) return @"不显示";
+    if (c.vaultNotifyForeground == WAVaultNotifyFake && c.vaultNotifyFakeBackground == WAVaultNotifyFake && c.vaultNotifyBackground == WAVaultNotifyFake) return @"伪装信息";
+    if (c.vaultNotifyForeground == WAVaultNotifyNative && c.vaultNotifyFakeBackground == WAVaultNotifyNative && c.vaultNotifyBackground == WAVaultNotifyNative) return @"正常显示";
+    return @"自定义";
+}
+
 @interface WAFriendVaultViewController ()
 @property (nonatomic, strong) NSArray<NSArray<NSDictionary *> *> *sections;
 @property (nonatomic, strong) NSArray<NSString *> *sectionTitles;
@@ -375,6 +403,12 @@
     self.title = @"密友功能设置";
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
     self.tableView.separatorInset = UIEdgeInsetsMake(0, 16, 0, 16);
+    [self buildModel];
+    [self.tableView reloadData];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
     [self buildModel];
     [self.tableView reloadData];
 }
@@ -429,15 +463,21 @@
     return @{@"k": key, @"type": type, @"t": title};
 }
 
+- (NSDictionary *)row:(NSString *)key type:(NSString *)type title:(NSString *)title on:(BOOL)on {
+    return @{@"k": key, @"type": type, @"t": title, @"on": @(on)};
+}
+
 - (void)buildModel {
-    self.sectionTitles = @[@"密友设置", @"隐藏会话"];
+    WAConfig *c = WAConfig.shared;
+    self.sectionTitles = @[@"密友设置", @"隐藏会话", @"伪装与手势"];
     self.sectionFooters = @[
-        @"开启密友后，密友列表和密群列表中的聊天会从微信首页会话列表隐藏（只隐藏、不置顶），聊天和消息记录不受影响，仍可正常收发消息。\n解锁密码用于进入本页时验证身份，请牢记密码，忘记无法找回。",
-        @"隐藏会话列表是额外的独立隐藏列表；点击「恢复全部隐藏会话」可一次性恢复显示。"
+        @"开启密友后：密友/密群列表中的聊天从微信首页隐藏，密友好友从通讯录隐藏，密友来信按「伪装设置」拦截或伪装。密友只隐藏、不置顶，聊天记录保留。\n在微信搜索框输入「解锁密码」可临时显示密友会话与好友；摇一摇手机或离开微信后自动重新隐藏。",
+        @"隐藏会话列表是额外的独立隐藏列表；点击「恢复全部隐藏会话」可一次性恢复显示。",
+        @"伪装设置：分别设置前台 / 离开前台 10 秒内 / 后台时的密友消息通知处理方式。\n手势与触发：Face ID 校验、摇一摇隐藏、离开前台重新隐藏。"
     ];
     self.sections = @[
         @[
-            [self row:@"vaultEnabled" type:@"sw" title:@"开启密友"],
+            [self row:@"vaultEnabled" type:@"sw" title:@"开启密友" on:c.vaultEnabled],
             [self row:@"favList" type:@"val" title:@"密友列表"],
             [self row:@"favGroups" type:@"val" title:@"密群列表"],
             [self row:@"pwd" type:@"val" title:@"解锁密码"]
@@ -445,6 +485,10 @@
         @[
             [self row:@"hiddenList" type:@"val" title:@"隐藏会话列表"],
             [self row:@"restoreHidden" type:@"val" title:@"恢复全部隐藏会话"]
+        ],
+        @[
+            [self row:@"fakePage" type:@"val" title:@"伪装设置"],
+            [self row:@"gesturePage" type:@"val" title:@"手势与触发"]
         ]
     ];
 }
@@ -481,6 +525,11 @@
         return n ? [NSString stringWithFormat:@"已选 %lu 个会话", (unsigned long)n] : @"未选择";
     }
     if ([k isEqualToString:@"restoreHidden"]) return @"恢复";
+    if ([k isEqualToString:@"fakePage"]) return WAMsgSummary(c);
+    if ([k isEqualToString:@"gesturePage"]) {
+        return [NSString stringWithFormat:@"Face ID:%@ · 摇一摇:%@ · 离前台:%@",
+                c.vaultFaceID ? @"开" : @"关", c.vaultShakeHide ? @"开" : @"关", c.vaultHideOnResign ? @"开" : @"关"];
+    }
     return @"";
 }
 
@@ -494,9 +543,10 @@
         cell.textLabel.text = row[@"t"];
         cell.textLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
         UISwitch *sw = [[UISwitch alloc] init];
-        sw.on = WAConfig.shared.vaultEnabled;
+        sw.on = [row[@"on"] boolValue];
         sw.onTintColor = [UIColor systemGreenColor];
-        [sw addTarget:self action:@selector(vaultSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+        objc_setAssociatedObject(sw, &kWAFriendVaultSwKey, k, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        [sw addTarget:self action:@selector(swChanged:) forControlEvents:UIControlEventValueChanged];
         cell.accessoryView = sw;
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
         return cell;
@@ -520,12 +570,29 @@
     return cell;
 }
 
-- (void)vaultSwitchChanged:(UISwitch *)sw {
+- (void)swChanged:(UISwitch *)sw {
+    NSString *k = objc_getAssociatedObject(sw, &kWAFriendVaultSwKey);
+    if (!k.length) return;
     WAConfig *c = WAConfig.shared;
-    c.vaultEnabled = sw.isOn;
-    [c save];
-    WADiagLog(@"密友·开启密友 = %d", sw.isOn);
-    dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault refreshMainSessionList]; });
+    BOOL on = sw.isOn;
+    if ([k isEqualToString:@"vaultEnabled"]) {
+        c.vaultEnabled = on;
+        [c save];
+        WADiagLog(@"密友·开启密友 = %d", on);
+        if (on) {
+            [WAConceal lockNow:@"开启密友"];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault refreshMainSessionList]; });
+    } else {
+        if ([k isEqualToString:@"hideContacts"]) c.vaultHideContacts = on;
+        else if ([k isEqualToString:@"shakeHide"]) c.vaultShakeHide = on;
+        else if ([k isEqualToString:@"hideOnResign"]) c.vaultHideOnResign = on;
+        else if ([k isEqualToString:@"faceID"]) c.vaultFaceID = on;
+        [c save];
+        WADiagLog(@"密友·设置 %@ = %d", k, on);
+        [WAFriendVault invalidateHiddenCache];
+        dispatch_async(dispatch_get_main_queue(), ^{ [WAFriendVault refreshMainSessionList]; });
+    }
 }
 
 - (void)alertTitle:(NSString *)title message:(NSString *)message {
@@ -568,7 +635,7 @@
 - (void)editPassword {
     WAConfig *c = WAConfig.shared;
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"解锁密码"
-                                                               message:@"进入密友功能设置时需要输入此密码；留空表示不设置。请牢记密码，忘记无法找回。"
+                                                               message:@"在微信搜索框输入此密码可临时显示密友会话和好友；进入本页也需要输入。留空表示不设置。请牢记密码，忘记无法找回。"
                                                         preferredStyle:UIAlertControllerStyleAlert];
     [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.secureTextEntry = YES;
@@ -621,6 +688,291 @@
         [self alertTitle:@"已恢复" message:@"已恢复全部隐藏会话"];
         return;
     }
+    if ([k isEqualToString:@"fakePage"]) {
+        [self.navigationController pushViewController:[[WAFakeSettingsViewController alloc] init] animated:YES];
+        return;
+    }
+    if ([k isEqualToString:@"gesturePage"]) {
+        [self.navigationController pushViewController:[[WAGestureSettingsViewController alloc] init] animated:YES];
+        return;
+    }
+}
+
+@end
+
+#pragma mark - 伪装设置
+
+
+@implementation WAFakeSettingsViewController
+
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"伪装设置";
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    [self buildModel];
+    [self.tableView reloadData];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self buildModel];
+    [self.tableView reloadData];
+}
+
+- (NSDictionary *)row:(NSString *)key title:(NSString *)title {
+    return @{@"k": key, @"t": title};
+}
+
+- (void)buildModel {
+    WAConfig *c = WAConfig.shared;
+    self.sectionTitles = @[@"密友消息", @"通知伪装", @"伪装样式"];
+    self.sectionFooters = @[
+        @"设置密友列表联系人发来的消息和通知如何处理：不显示（通知直接拦截）、伪装信息（改为伪装样式内容）、正常显示（不处理）。",
+        @"前台通知：微信在前台时。\n伪后台通知：微信刚离开前台 10 秒内；后台通知：其余后台/锁屏状态。分别可选「完全拦截」「伪装提醒」「原生提醒」。",
+        @"选择「伪装提醒」时通知显示的标题与内容。"
+    ];
+    self.sections = @[
+        @[ [self row:@"msgMode" title:@"密友消息"] ],
+        @[
+            [self row:@"fgMode" title:@"前台通知"],
+            [self row:@"fakeBgMode" title:@"伪后台通知"],
+            [self row:@"bgMode" title:@"后台通知"]
+        ],
+        @[
+            [self row:@"fakeStyle" title:@"伪装样式"],
+            [self row:@"fakeTitle" title:@"伪装标题"],
+            [self row:@"fakeBody" title:@"伪装内容"]
+        ]
+    ];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return (NSInteger)self.sections.count; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.sections[(NSUInteger)section].count;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return self.sectionTitles[(NSUInteger)section];
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return self.sectionFooters[(NSUInteger)section];
+}
+
+- (NSString *)valueForRow:(NSDictionary *)row {
+    NSString *k = row[@"k"];
+    WAConfig *c = WAConfig.shared;
+    if ([k isEqualToString:@"msgMode"]) return WAMsgSummary(c);
+    if ([k isEqualToString:@"fgMode"]) return WANotifyModeName(c.vaultNotifyForeground);
+    if ([k isEqualToString:@"fakeBgMode"]) return WANotifyModeName(c.vaultNotifyFakeBackground);
+    if ([k isEqualToString:@"bgMode"]) return WANotifyModeName(c.vaultNotifyBackground);
+    if ([k isEqualToString:@"fakeStyle"]) {
+        if ([c.vaultFakeTitle isEqualToString:@"微信团队"]) return @"微信团队";
+        if ([c.vaultFakeTitle isEqualToString:@"服务通知"]) return @"服务通知";
+        return @"自定义";
+    }
+    if ([k isEqualToString:@"fakeTitle"]) return c.vaultFakeTitle.length ? c.vaultFakeTitle : @"未设置";
+    if ([k isEqualToString:@"fakeBody"]) return c.vaultFakeBody.length ? c.vaultFakeBody : @"未设置";
+    return @"";
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    NSDictionary *row = self.sections[(NSUInteger)indexPath.section][(NSUInteger)indexPath.row];
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    NSString *v = [self valueForRow:row];
+    if (@available(iOS 14.0, *)) {
+        UIListContentConfiguration *content = [UIListContentConfiguration valueCellConfiguration];
+        content.text = row[@"t"];
+        content.secondaryText = v.length ? v : nil;
+        [cell setContentConfiguration:content];
+    } else {
+        cell.textLabel.text = row[@"t"];
+        cell.detailTextLabel.text = v;
+    }
+    cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+    return cell;
+}
+
+- (void)chooseNotifyModeForTitle:(NSString *)title current:(NSInteger)cur apply:(void (^)(NSInteger mode))apply {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray<NSString *> *names = @[@"完全拦截", @"伪装提醒", @"原生提醒"];
+    for (NSInteger i = 0; i < 3; i++) {
+        NSString *mark = (i == cur) ? [NSString stringWithFormat:@"✓ %@", names[(NSUInteger)i]] : names[(NSUInteger)i];
+        [ac addAction:[UIAlertAction actionWithTitle:mark style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            apply(i);
+            [WAConfig.shared save];
+            WADiagLog(@"密友·%@ = %@", title, names[(NSUInteger)i]);
+            [self buildModel];
+            [self.tableView reloadData];
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)editFieldTitle:(NSString *)title value:(NSString *)value save:(void (^)(NSString *text))save {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:title message:nil preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.text = value; tf.placeholder = title; }];
+    __weak UIAlertController *wac = ac;
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        save(wac.textFields.firstObject.text ?: @"");
+        [WAConfig.shared save];
+        [self buildModel];
+        [self.tableView reloadData];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSDictionary *row = self.sections[(NSUInteger)indexPath.section][(NSUInteger)indexPath.row];
+    NSString *k = row[@"k"];
+    WAConfig *c = WAConfig.shared;
+    if ([k isEqualToString:@"msgMode"]) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"密友消息" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+        NSArray<NSString *> *names = @[@"不显示", @"伪装信息", @"正常显示"];
+        for (NSInteger i = 0; i < 3; i++) {
+            [ac addAction:[UIAlertAction actionWithTitle:names[(NSUInteger)i] style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                NSInteger mode = (i == 0) ? WAVaultNotifyDrop : (i == 1 ? WAVaultNotifyFake : WAVaultNotifyNative);
+                c.vaultNotifyForeground = mode;
+                c.vaultNotifyFakeBackground = mode;
+                c.vaultNotifyBackground = mode;
+                [c save];
+                WADiagLog(@"密友·密友消息模式 = %@", names[(NSUInteger)i]);
+                [self buildModel];
+                [self.tableView reloadData];
+            }]];
+        }
+        [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+    if ([k isEqualToString:@"fgMode"]) {
+        [self chooseNotifyModeForTitle:@"前台通知" current:c.vaultNotifyForeground apply:^(NSInteger m) { c.vaultNotifyForeground = m; }];
+        return;
+    }
+    if ([k isEqualToString:@"fakeBgMode"]) {
+        [self chooseNotifyModeForTitle:@"伪后台通知" current:c.vaultNotifyFakeBackground apply:^(NSInteger m) { c.vaultNotifyFakeBackground = m; }];
+        return;
+    }
+    if ([k isEqualToString:@"bgMode"]) {
+        [self chooseNotifyModeForTitle:@"后台通知" current:c.vaultNotifyBackground apply:^(NSInteger m) { c.vaultNotifyBackground = m; }];
+        return;
+    }
+    if ([k isEqualToString:@"fakeStyle"]) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"伪装样式" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+        [ac addAction:[UIAlertAction actionWithTitle:@"微信团队" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            c.vaultFakeTitle = @"微信团队"; c.vaultFakeBody = @"你有一条新消息"; [c save];
+            [self buildModel]; [self.tableView reloadData];
+        }]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"服务通知" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            c.vaultFakeTitle = @"服务通知"; c.vaultFakeBody = @"你收到一条新通知"; [c save];
+            [self buildModel]; [self.tableView reloadData];
+        }]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"自定义" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [self editFieldTitle:@"伪装标题" value:c.vaultFakeTitle save:^(NSString *t) { c.vaultFakeTitle = t; }];
+        }]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+    if ([k isEqualToString:@"fakeTitle"]) {
+        [self editFieldTitle:@"伪装标题" value:c.vaultFakeTitle save:^(NSString *t) { c.vaultFakeTitle = t; }];
+        return;
+    }
+    if ([k isEqualToString:@"fakeBody"]) {
+        [self editFieldTitle:@"伪装内容" value:c.vaultFakeBody save:^(NSString *t) { c.vaultFakeBody = t; }];
+        return;
+    }
+}
+
+@end
+
+#pragma mark - 手势与触发
+
+
+@implementation WAGestureSettingsViewController
+
+- (instancetype)init { return [super initWithStyle:UITableViewStyleInsetGrouped]; }
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"手势与触发";
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    [self buildModel];
+    [self.tableView reloadData];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self buildModel];
+    [self.tableView reloadData];
+}
+
+- (NSDictionary *)row:(NSString *)key type:(NSString *)type title:(NSString *)title on:(BOOL)on {
+    return @{@"k": key, @"type": type, @"t": title, @"on": @(on)};
+}
+
+- (void)buildModel {
+    WAConfig *c = WAConfig.shared;
+    self.sectionTitles = @[@"手势", @"触发设置"];
+    self.sectionFooters = @[
+        @"开启 Face ID 后，在搜索框输入解锁密码临时显示密友列表前需通过面容 ID 验证（微信未声明面容权限时自动跳过）。",
+        @"摇一摇：在微信里摇动手机立即重新隐藏全部密友会话与好友。\n微信离开前台：切换应用、锁屏或微信暂时失去前台时自动重新隐藏。"
+    ];
+    self.sections = @[
+        @[
+            [self row:@"faceID" type:@"sw" title:@"Face ID" on:c.vaultFaceID]
+        ],
+        @[
+            [self row:@"shakeHide" type:@"sw" title:@"摇一摇" on:c.vaultShakeHide],
+            [self row:@"hideOnResign" type:@"sw" title:@"微信离开前台" on:c.vaultHideOnResign]
+        ]
+    ];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return (NSInteger)self.sections.count; }
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)self.sections[(NSUInteger)section].count;
+}
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return self.sectionTitles[(NSUInteger)section];
+}
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return self.sectionFooters[(NSUInteger)section];
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    NSDictionary *row = self.sections[(NSUInteger)indexPath.section][(NSUInteger)indexPath.row];
+    NSString *k = row[@"k"];
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
+    cell.textLabel.text = row[@"t"];
+    cell.textLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightRegular];
+    if ([row[@"type"] isEqualToString:@"sw"]) {
+        UISwitch *sw = [[UISwitch alloc] init];
+        sw.on = [row[@"on"] boolValue];
+        sw.onTintColor = [UIColor systemGreenColor];
+        objc_setAssociatedObject(sw, &kWAFriendVaultSwKey, k, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        [sw addTarget:self action:@selector(swChanged:) forControlEvents:UIControlEventValueChanged];
+        cell.accessoryView = sw;
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        return cell;
+    }
+    return cell;
+}
+
+- (void)swChanged:(UISwitch *)sw {
+    NSString *k = objc_getAssociatedObject(sw, &kWAFriendVaultSwKey);
+    WAConfig *c = WAConfig.shared;
+    BOOL on = sw.isOn;
+    if ([k isEqualToString:@"faceID"]) c.vaultFaceID = on;
+    else if ([k isEqualToString:@"shakeHide"]) c.vaultShakeHide = on;
+    else if ([k isEqualToString:@"hideOnResign"]) c.vaultHideOnResign = on;
+    [c save];
+    WADiagLog(@"密友·设置 %@ = %d", k, on);
 }
 
 @end

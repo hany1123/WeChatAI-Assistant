@@ -5,6 +5,7 @@
 #import "WAChatInfoToggle.h"
 #import "WAChatBarButton.h"
 #import "WAFriendVault.h"
+#import "WAConceal.h"
 #import "WAMemory.h"
 #include <signal.h>
 #include <unistd.h>
@@ -314,6 +315,7 @@ NSString *WAFindCurrentChatSession(void) {
     [WAChatInfoToggle install];
     [WAChatBarButton install];
     [WAFriendVault install];
+    [WAConceal install];
     // 文件传输助手测试入口：捕获用户自己发出的文本
     Class logicCls = objc_getClass("BaseMsgContentLogicController");
     if (logicCls) {

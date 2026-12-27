@@ -13,6 +13,7 @@
 + (NSArray<NSDictionary *> *)groupsForPicker;
 + (NSArray<NSDictionary *> *)sessionsForPicker;
 + (NSString *)displayNameForSession:(NSString *)session;
-// 当前生效的隐藏集合（隐藏会话 + 开启密友后的密友/密群）
+// 当前生效的隐藏集合（隐藏会话 + 开启密友后的密友/密群）；临时解锁期间为空
 + (NSSet<NSString *> *)effectiveHiddenSessions;
++ (void)invalidateHiddenCache;
 @end
