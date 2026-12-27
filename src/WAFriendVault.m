@@ -16,6 +16,9 @@
 static IMP gOrigCanShowInMainFrame = NULL;
 static NSSet<NSString *> *gWAHiddenCache = nil;
 static NSMutableSet<NSString *> *gWAUntoppedSessions = nil;
+static NSHashTable *gWAContactLogics = nil;    // weak refs to ContactsDataLogic
+static NSHashTable *gWAContactDelegates = nil; // weak refs to ContactsViewController 等 delegate
+static IMP gOrigContactsLogicInit = NULL;
 
 static NSString *WASessionIdFromObjectDepth(id obj, NSInteger depth) {
     if (!obj || obj == [NSNull null] || depth > 4) return nil;
@@ -235,9 +238,29 @@ static NSArray *WAGetContactListFilteredIMP(id self, SEL _cmd, unsigned int list
     return list;
 }
 
+// 记录通讯录数据逻辑实例（ContactsDataLogic）及其 delegate（ContactsViewController），
+// 供锁屏/解锁后主动重载通讯录 UI，避免已渲染的通讯录缓存仍停留在隐藏态。
+// 8.0.75: -[ContactsDataLogic initWithScene:delegate:sort:extendChatRoom:]
+// 寄存器: x2=scene, x3=delegate, x4=sort, x5=extendChatRoom
+static id WAContactsLogicInitIMP(id self, SEL _cmd, long scene, id delegate, long sort, long extendChatRoom) {
+    id result = self;
+    if (gOrigContactsLogicInit) {
+        result = ((id (*)(id, SEL, long, id, long, long))gOrigContactsLogicInit)(self, _cmd, scene, delegate, sort, extendChatRoom);
+    }
+    @try {
+        if (!gWAContactLogics) gWAContactLogics = [NSHashTable weakObjectsHashTable];
+        if (!gWAContactDelegates) gWAContactDelegates = [NSHashTable weakObjectsHashTable];
+        if (result) [gWAContactLogics addObject:result];
+        if (delegate) [gWAContactDelegates addObject:delegate];
+        WADiagLog(@"密友·已记录通讯录数据逻辑(delegate=%@)", delegate ? NSStringFromClass([delegate class]) : @"nil");
+    } @catch (NSException *e) {}
+    return result;
+}
+
 @interface WAFriendVault ()
 + (id)favoriteTopTarget;
 + (void)invalidateHiddenCache;
++ (void)refreshContactViews;
 @end
 
 @implementation WAFriendVault
@@ -424,11 +447,47 @@ static NSArray *WAGetContactListFilteredIMP(id self, SEL _cmd, unsigned int list
             WADiagLog(@"密友·CContactMgr 无 getContactList:contactType:，通讯录隐藏不可用");
         }
     }
+    // 记录 ContactsDataLogic / 主动刷新通讯录 UIView 的挂钩
+    Class cdl = objc_getClass("ContactsDataLogic");
+    if (cdl) {
+        SEL initSel = NSSelectorFromString(@"initWithScene:delegate:sort:extendChatRoom:");
+        Method im = class_getInstanceMethod(cdl, initSel);
+        if (im && method_getImplementation(im) != (IMP)WAContactsLogicInitIMP) {
+            gOrigContactsLogicInit = method_getImplementation(im);
+            method_setImplementation(im, (IMP)WAContactsLogicInitIMP);
+            WADiagLog(@"密友·已 hook ContactsDataLogic initWithScene:delegate:sort:extendChatRoom:");
+        }
+    }
     // 启动后兜底：刷一次会话列表，并取消 v1.10.0 遗留的「密友置顶」记录
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self clearFavoriteTop];
         [self refreshMainSessionList];
     });
+}
+
++ (void)refreshContactViews {
+    void (^work)(void) = ^{
+        @try {
+            NSArray *logics = gWAContactLogics ? [[gWAContactLogics allObjects] copy] : @[];
+            NSArray *delegates = gWAContactDelegates ? [[gWAContactDelegates allObjects] copy] : @[];
+            for (id logic in logics) {
+                if ([logic respondsToSelector:@selector(reloadContacts)]) {
+                    ((void (*)(id, SEL))objc_msgSend)(logic, @selector(reloadContacts));
+                }
+            }
+            for (id d in delegates) {
+                if ([d respondsToSelector:@selector(onContactsDataChange)]) {
+                    ((void (*)(id, SEL))objc_msgSend)(d, @selector(onContactsDataChange));
+                }
+            }
+            if (logics.count || delegates.count) {
+                WADiagLog(@"密友·已刷新通讯录视图(数据逻辑 %lu 个, 视图 %lu 个)", (unsigned long)logics.count, (unsigned long)delegates.count);
+            }
+        } @catch (NSException *e) {
+            WADiagLog(@"密友·刷新通讯录视图异常: %@", e.reason);
+        }
+    };
+    if ([NSThread isMainThread]) work(); else dispatch_async(dispatch_get_main_queue(), work);
 }
 
 + (void)refreshMainSessionList {
@@ -440,9 +499,15 @@ static NSArray *WAGetContactListFilteredIMP(id self, SEL _cmd, unsigned int list
         return;
     }
     @try {
-        // 宿主 updateMainSessionList -> updateMainSessionListNotify: -> rebuildMainSessions
-        // 重建时会逐条询问 +[MainSessionMgr canShowInMainFrame:]，隐藏会话由宿主自己跳过
-        if ([mgr respondsToSelector:@selector(updateMainSessionList)]) {
+        // 宿主 onNeedReload 走的就是 updateMainSessionListNotify:YES：
+        // 1) rebuildMainSessions 会逐条询问 +[MainSessionMgr canShowInMainFrame:]；
+        // 2) 随后 callExtension:selector:onMainSessionReload 通知 MainFrameLogicController
+        //    调用 reloadSessions 重载会话列表 UI。
+        // 若只调 updateMainSessionList（内部传 0），不会发 onMainSessionReload，
+        // 搜索结果/会话列表页面会停留在旧的隐藏态，所以这里必须传 YES。
+        if ([mgr respondsToSelector:@selector(updateMainSessionListNotify:)]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(mgr, @selector(updateMainSessionListNotify:), YES);
+        } else if ([mgr respondsToSelector:@selector(updateMainSessionList)]) {
             ((void (*)(id, SEL))objc_msgSend)(mgr, @selector(updateMainSessionList));
         } else if ([mgr respondsToSelector:@selector(rebuildMainSessions)]) {
             ((void (*)(id, SEL))objc_msgSend)(mgr, @selector(rebuildMainSessions));
@@ -451,6 +516,7 @@ static NSArray *WAGetContactListFilteredIMP(id self, SEL _cmd, unsigned int list
     } @catch (NSException *e) {
         WADiagLog(@"密友·刷新会话列表异常: %@", e.reason);
     }
+    [self refreshContactViews];
 }
 
 + (id)favoriteTopTarget {

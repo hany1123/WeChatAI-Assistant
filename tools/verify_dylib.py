@@ -72,7 +72,10 @@ REQUIRED = [
     '伪装设置'.encode('utf-16-le'), '手势与触发'.encode('utf-16-le'),
     '完全拦截'.encode('utf-16-le'), '伪装提醒'.encode('utf-16-le'), '原生提醒'.encode('utf-16-le'),
     '伪装样式'.encode('utf-16-le'), '微信离开前台'.encode('utf-16-le'), 'Face ID'.encode('utf-16-le'),
-    '密友消息'.encode('utf-16-le'),
+    '密友消息'.encode('utf-16-le'), '密友·已刷新通讯录视图'.encode('utf-16-le'),
+    '密友·已记录通讯录数据逻辑'.encode('utf-16-le'),
+    b'updateMainSessionListNotify:', b'initWithScene:delegate:sort:extendChatRoom:',
+    b'ContactsDataLogic', b'ContactsViewController',
 ]
 
 def main(path):
