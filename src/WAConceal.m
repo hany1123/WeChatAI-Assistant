@@ -5,6 +5,7 @@
 #import "WAConceal.h"
 #import "WAConfig.h"
 #import "WAFriendVault.h"
+#import "WACallGuard.h"
 #include <dlfcn.h>
 #include <math.h>
 #import <objc/runtime.h>
@@ -481,15 +482,28 @@ static void WAInstallSearchTextHook(const char *clsName, const char *selName) {
         }
     }
     if (!matched) {
-        // 排查用：通话类通知可能不带好友 id/昵称，记录一下便于定位来源
-        NSString *probe = [NSString stringWithFormat:@"%@ %@ %@", ident ?: @"", title ?: @"", body ?: @""];
-        if ([probe rangeOfString:@"通话"].location != NSNotFound ||
-            [probe rangeOfString:@"邀请"].location != NSNotFound ||
-            [[probe lowercaseString] rangeOfString:@"voip"].location != NSNotFound ||
-            [[probe lowercaseString] rangeOfString:@"call"].location != NSNotFound) {
-            WADiagLog(@"密友·通知未匹配(疑似通话通知): ident=%@ title=%@ body=%@", ident ?: @"", title ?: @"", body ?: @"");
+        // 排查并兜底：通话类通知（如“未接来电/未接视频通话”）可能不带好友 id/昵称，
+        // 文案也不含“通话/邀请”等词，这里用更宽的关键词识别；若近期刚拦截/静默拒绝过密友来电，
+        // 则按密友来电策略一并拦截/伪装。
+        NSString *probe = [NSString stringWithFormat:@"%@ %@ %@ %@", ident ?: @"", title ?: @"", subtitle ?: @"", body ?: @""];
+        NSString *lowerProbe = probe.lowercaseString;
+        BOOL callLike = NO;
+        NSArray<NSString *> *kws = @[@"通话", @"来电", @"未接", @"邀请", @"视频", @"语音", @"电话", @"voip", @"call", @"video"];
+        for (NSString *kw in kws) {
+            if ([probe rangeOfString:kw].location != NSNotFound ||
+                [lowerProbe rangeOfString:kw].location != NSNotFound) {
+                callLike = YES; break;
+            }
         }
-        return request;
+        if (callLike) {
+            WADiagLog(@"密友·通知未匹配(疑似通话通知): ident=%@ title=%@ subtitle=%@ body=%@",
+                      ident ?: @"", title ?: @"", subtitle ?: @"", body ?: @"");
+            if (WACallRecentlyHandledHiddenCall() && cfg.vaultCallHangupEnabled) {
+                WADiagLog(@"密友·通话类通知按密友来电策略处理(近期有密友来电被静默拒绝)");
+                matched = YES;
+            }
+        }
+        if (!matched) return request;
     }
 
     NSInteger mode = [self notifyModeForCurrentState];

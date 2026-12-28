@@ -44,9 +44,25 @@ static IMP gWACallOrigMonoLocalNotifSilent = NULL;
 static IMP gWACallOrigMonoLocalNotif = NULL;
 static IMP gWACallOrigOpenAudio = NULL;
 static IMP gWACallOrigOpenVideo = NULL;
+static IMP gWACallOrigOpenWindow = NULL;
+static IMP gWACallOrigLocalNotifVoipPushInfo = NULL;
+static IMP gWACallOrigMsgVoipPushInfo = NULL;
+static IMP gWACallOrigPushRegistry = NULL;
+static IMP gWACallOrigPushKitHandleContent = NULL;
 static NSMutableDictionary<NSString *, NSNumber *> *gWACallPending = nil;   // key(roomID/sid) -> token
 static NSMutableDictionary<NSString *, NSNumber *> *gWACallHandled = nil;   // 防抖 key -> 时间戳
+static NSMutableDictionary<NSString *, NSNumber *> *gWACallReplied = nil;   // sid -> 上次安排挂断回复时间
 static long long gWACallTokenSeq = 0;
+static CFAbsoluteTime gWACallLastHiddenCall = 0;  // 最近一次拦截/拒绝密友来电的时间
+
+void WACallNoteHiddenCallActive(void) {
+    gWACallLastHiddenCall = CFAbsoluteTimeGetCurrent();
+}
+
+BOOL WACallRecentlyHandledHiddenCall(void) {
+    CFAbsoluteTime t = gWACallLastHiddenCall;
+    return t > 0 && (CFAbsoluteTimeGetCurrent() - t) <= 45.0;
+}
 
 #pragma mark - 通用取值
 
@@ -160,6 +176,18 @@ static BOOL WACallVideoFlag(id obj) {
     return NO;
 }
 
+// CMessageWrap 是否通话类消息（type=50 为 VoIP 通话信令/未接记录）
+static BOOL WACallWrapIsVoip(id wrap) {
+    if (!wrap) return NO;
+    @try {
+        id t = [wrap valueForKey:@"m_uiMessageType"];
+        if ([t respondsToSelector:@selector(unsignedIntValue)]) {
+            if ([t unsignedIntValue] == 50) return YES;
+        }
+    } @catch (NSException *e) {}
+    return NO;
+}
+
 static void WACallExtract(id obj, NSString *hintSid, uint64_t hintRid, uint64_t hintRkey,
                           NSString **outSid, uint64_t *outRid, uint64_t *outRkey,
                           BOOL *outVideo, BOOL *outIlink) {
@@ -241,10 +269,11 @@ static BOOL WACallMarkHandled(NSString *key) {
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     @synchronized (gWACallHandled) {
         for (NSString *k in [gWACallHandled allKeys]) {
-            if (now - [gWACallHandled[k] doubleValue] > 30.0) [gWACallHandled removeObjectForKey:k];
+            if (now - [gWACallHandled[k] doubleValue] > 5.0) [gWACallHandled removeObjectForKey:k];
         }
         NSNumber *last = gWACallHandled[key];
-        if (last && now - last.doubleValue < 30.0) return NO;
+        // 同一通来电多路钩子会在 1 秒内重复触发；5 秒后再次收到同一 roomID 视为新来电（重拨）
+        if (last && now - last.doubleValue < 5.0) return NO;
         gWACallHandled[key] = @(now);
         return YES;
     }
@@ -293,11 +322,22 @@ static void WACallSendHangupReply(NSString *sid, NSString *text) {
 
 static void WACallScheduleReply(NSString *sid) {
     WAConfig *cfg = WAConfig.shared;
-    if (!cfg.vaultCallAutoReplyEnabled) return;
+    if (!cfg.vaultCallAutoReplyEnabled || !sid.length) return;
     NSString *text = [cfg.vaultCallReplyText stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!text.length) {
         WADiagLog(@"密友·挂断自动回复跳过(回复内容为空)");
         return;
+    }
+    // 同一通来电被多路钩子重复触发时只发一条回复（15 秒内的重复安排忽略；对方重拨间隔通常更久）
+    if (!gWACallReplied) gWACallReplied = [NSMutableDictionary dictionary];
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    @synchronized (gWACallReplied) {
+        NSNumber *last = gWACallReplied[sid];
+        if (last && now - last.doubleValue < 15.0) {
+            WADiagLog(@"密友·挂断自动回复跳过(15 秒内已安排过): %@", sid);
+            return;
+        }
+        gWACallReplied[sid] = @(now);
     }
     NSInteger d = cfg.vaultCallReplyDelay;
     if (d < 0) d = 0;
@@ -314,7 +354,7 @@ static void WACallScheduleReply(NSString *sid) {
 
 #pragma mark - 拒绝来电（不展示来电界面/通知）
 
-static BOOL WACallRejectDirect(NSString *sid, uint64_t rid, uint64_t rkey, id info, BOOL isIlink) {
+static BOOL WACallRejectDirect(NSString *sid, uint64_t rid, uint64_t rkey, id info, BOOL isIlink, BOOL isVideo) {
     id contact = WACallContactForSession(sid);
     if (!contact && info) {
         id c = WACallKV(info, @"contact");
@@ -363,7 +403,7 @@ static BOOL WACallRejectDirect(NSString *sid, uint64_t rid, uint64_t rkey, id in
     }
     if (ok) {
         WADiagLog(@"密友·已静默拒绝来电: 来自=%@ 类型=%@ roomID=%llu 方式=%@",
-                  sid ?: @"未知", WACallVideoFlag(info) ? @"视频" : @"语音", rid, via);
+                  sid ?: @"未知", isVideo ? @"视频" : @"语音", rid, via);
     } else {
         WADiagLog(@"密友·静默拒绝失败: 来自=%@ roomID=%llu key=%llu (联系人=%@)",
                   sid ?: @"未知", rid, rkey, contact ? @"有" : @"无");
@@ -374,7 +414,7 @@ static BOOL WACallRejectDirect(NSString *sid, uint64_t rid, uint64_t rkey, id in
 // 拒绝来电后安排挂断回复；直连拒绝失败时再尝试关闭来电界面（视频/语音通用兜底）
 static void WACallRejectThenReply(NSString *sid, uint64_t rid, uint64_t rkey, id info,
                                   BOOL isIlink, BOOL isVideo, id monoMsg, NSString *source) {
-    if (WACallRejectDirect(sid, rid, rkey, info, isIlink)) {
+    if (WACallRejectDirect(sid, rid, rkey, info, isIlink, isVideo)) {
         WACallScheduleReply(sid);
         return;
     }
@@ -437,7 +477,7 @@ static void WACallFireAutoHangup(id savedInfo, NSString *sid, unsigned long long
         BOOL ilink = NO;
         id iv = WACallProp(target, @"isFromIlink");
         if (iv) ilink = WACallBoolVal(iv);
-        if (WACallRejectDirect(sid, drid, drkey, target, ilink)) {
+        if (WACallRejectDirect(sid, drid, drkey, target, ilink, isVideo)) {
             WACallScheduleReply(sid);
             return;
         }
@@ -483,6 +523,46 @@ static void WACallEvaluateInvitation(id service, id info, uint64_t argRoomID) {
     }
 }
 
+// 命中密友来电后的实际处理：立即同步发送拒绝信令（不让对方多等），失败才按设置延时重试
+static void WACallHandleHiddenIncoming(NSString *sid, uint64_t rid, uint64_t rkey, id info, id monoMsg,
+                                       BOOL isVideo, BOOL isIlink, NSString *source) {
+    WAConfig *cfg = WAConfig.shared;
+    WACallNoteHiddenCallActive();
+    NSString *key = rid ? [NSString stringWithFormat:@"%llu", rid] : (sid.length ? sid : @"incoming");
+    if (!WACallMarkHandled(key)) {
+        WADiagLog(@"密友·同一来电重复触发(%@)，已忽略", source);
+        return;
+    }
+    WADiagLog(@"密友·来电命中密友: %@ (%@) 立即静默拒绝 类型=%@ roomID=%llu",
+              sid ?: @"未知", source, isVideo ? @"视频" : @"语音", rid);
+    if (WACallRejectDirect(sid, rid, rkey, info, isIlink, isVideo)) {
+        WACallPendingRemove(key);
+        WACallScheduleReply(sid);
+        return;
+    }
+    // 立即拒绝未成功（例如房间尚未就绪）：按设置延时再重试一次，仍失败则走界面挂断兜底
+    NSInteger delaySec = cfg.vaultCallHangupDelay;
+    if (delaySec < 0) delaySec = 0;
+    if (delaySec > 30) delaySec = 30;
+    if (!gWACallPending) gWACallPending = [NSMutableDictionary dictionary];
+    long long token = ++gWACallTokenSeq;
+    @synchronized (gWACallPending) {
+        gWACallPending[key] = @(token);
+    }
+    WADiagLog(@"密友·立即拒绝未成功，将于 %ld 秒后重试: %@ (%@)", (long)delaySec, sid ?: @"未知", source);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delaySec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        @try {
+            if (!WACallPendingAlive(key, token)) return;
+            WACallPendingRemove(key);
+            if (!WAConfig.shared.vaultCallHangupEnabled) return;
+            if (!WACallIsHiddenSid(sid)) return;
+            WACallRejectThenReply(sid, rid, rkey, info, isIlink, isVideo, monoMsg, source);
+        } @catch (NSException *e) {
+            WADiagLog(@"密友·静默拒绝异常: %@", e.reason);
+        }
+    });
+}
+
 // 隐藏密友来电的统一前置处理：命中返回 YES 表示已接管（不再调用宿主原实现，界面/通知都不会出现）
 static BOOL WACallPrehandle(NSString *sid, uint64_t rid, uint64_t rkey, id info, id monoMsg,
                             BOOL isVideo, BOOL isIlink, NSString *source) {
@@ -497,37 +577,7 @@ static BOOL WACallPrehandle(NSString *sid, uint64_t rid, uint64_t rkey, id info,
         WADiagLog(@"密友·来电缺少 roomID/roomKey，改由宿主展示后挂断");
         return NO;
     }
-    NSString *key = rid ? [NSString stringWithFormat:@"%llu", rid] : sid;
-    if (!WACallMarkHandled(key)) {
-        WADiagLog(@"密友·同一来电重复触发(%@)，已忽略", source);
-        return YES;
-    }
-    NSInteger delaySec = cfg.vaultCallHangupDelay;
-    if (delaySec < 0) delaySec = 0;
-    if (delaySec > 30) delaySec = 30;
-    if (!gWACallPending) gWACallPending = [NSMutableDictionary dictionary];
-    long long token = ++gWACallTokenSeq;
-    @synchronized (gWACallPending) {
-        gWACallPending[key] = @(token);
-    }
-    WADiagLog(@"密友·来电命中密友: %@ (%@) 将于 %ld 秒后静默拒绝 类型=%@ roomID=%llu",
-              sid, source, (long)delaySec, isVideo ? @"视频" : @"语音", rid);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delaySec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        @try {
-            if (!WACallPendingAlive(key, token)) return;
-            WACallPendingRemove(key);
-            if (!WAConfig.shared.vaultCallHangupEnabled) return;
-            if (!WACallIsHiddenSid(sid)) return;
-            if (WACallRejectDirect(sid, rid, rkey, info, isIlink)) {
-                WACallScheduleReply(sid);
-            } else {
-                WADiagLog(@"密友·静默拒绝未成功，尝试界面挂断兜底: %@", sid);
-                WACallFireAutoHangup(info ?: monoMsg, sid, rid, isVideo);
-            }
-        } @catch (NSException *e) {
-            WADiagLog(@"密友·静默拒绝异常: %@", e.reason);
-        }
-    });
+    WACallHandleHiddenIncoming(sid, rid, rkey, info, monoMsg, isVideo, isIlink, source);
     return YES;
 }
 
@@ -671,12 +721,13 @@ static void WACallMonoLocalNotifIMP(id self, SEL _cmd, id msg, BOOL repeat) {
 
 #pragma mark - VoipUIManager 来电窗口兜底（语音/视频最终展示入口）
 
-// -[VoipUIManager openAudioWindowWithContext:] / -openVideoWindowWithContext:
+// -[VoipUIManager openAudioWindowWithContext:] / -openVideoWindowWithContext: / -openWindowWithContext:
 // context 含 contact/msgWrap/monoMsg/isCaller/from/startInApp/completion
 static void WACallOpenWindowIMP(id self, SEL _cmd, id ctx) {
     @try {
         const char *selName = sel_getName(_cmd);
         BOOL videoBySel = (selName && strstr(selName, "Video") != NULL);
+        BOOL genericWindow = (selName && strstr(selName, "openWindowWithContext") != NULL);
         id mono = WACallKV(ctx, @"monoMsg");
         id wrap = WACallKV(ctx, @"msgWrap");
         id contact = WACallKV(ctx, @"contact");
@@ -696,52 +747,31 @@ static void WACallOpenWindowIMP(id self, SEL _cmd, id ctx) {
         WACallExtract(src, sid, 0, 0, &sid, &rid, &rkey, &video, &ilink);
         if (!video) {
             if (WACallVideoFlag(ctx)) video = YES;
+            else if (WACallVideoFlag(src)) video = YES;
             else if (videoBySel) video = YES;
         }
         BOOL hidden = WACallIsHiddenSid(sid);
         WAConfig *cfg = WAConfig.shared;
+        NSString *winName = genericWindow ? @"openWindow" : (videoBySel ? @"openVideoWindow" : @"openAudioWindow");
         WADiagLog(@"密友·来电窗口[%@]: 来自=%@ 类型=%@ 密友=%@ caller=%@ 自动挂断=%@ roomID=%llu key=%llu",
-                  videoBySel ? @"openVideoWindow" : @"openAudioWindow",
-                  sid.length ? sid : @"未知", video ? @"视频" : @"语音",
+                  winName, sid.length ? sid : @"未知", video ? @"视频" : @"语音",
                   hidden ? @"是" : @"否", isCaller ? @"是" : @"否",
                   cfg.vaultCallHangupEnabled ? @"开" : @"关", rid, rkey);
         // 只处理呼入（isCaller 明确为 NO）；呼出或无法判断时放行
         if (isCallerV != nil && !isCaller && hidden && cfg.vaultCallHangupEnabled) {
-            NSInteger delaySec = cfg.vaultCallHangupDelay;
-            if (delaySec < 0) delaySec = 0;
-            if (delaySec > 30) delaySec = 30;
-            NSString *key = rid ? [NSString stringWithFormat:@"%llu", rid] : (sid.length ? sid : @"window");
-            if (!WACallMarkHandled(key)) {
-                WADiagLog(@"密友·来电窗口重复触发(%@)，已忽略", videoBySel ? @"openVideoWindow" : @"openAudioWindow");
-                return;
-            }
-            if (!gWACallPending) gWACallPending = [NSMutableDictionary dictionary];
-            long long token = ++gWACallTokenSeq;
-            @synchronized (gWACallPending) {
-                gWACallPending[key] = @(token);
-            }
-            WADiagLog(@"密友·来电窗口命中密友: %@ (%@) 将于 %ld 秒后静默拒绝 类型=%@ roomID=%llu",
-                      sid, videoBySel ? @"openVideoWindow" : @"openAudioWindow", (long)delaySec,
-                      video ? @"视频" : @"语音", rid);
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delaySec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                @try {
-                    if (!WACallPendingAlive(key, token)) return;
-                    WACallPendingRemove(key);
-                    if (!WAConfig.shared.vaultCallHangupEnabled) return;
-                    if (!WACallIsHiddenSid(sid)) return;
-                    WACallRejectThenReply(sid, rid, rkey, ctx, ilink, video, mono ?: wrap,
-                                          videoBySel ? @"openVideoWindow" : @"openAudioWindow");
-                } @catch (NSException *e) {
-                    WADiagLog(@"密友·来电窗口拒绝异常: %@", e.reason);
-                }
-            });
+            WADiagLog(@"密友·来电窗口命中密友: %@ (%@) 立即静默拒绝 类型=%@ roomID=%llu",
+                      sid ?: @"未知", winName, video ? @"视频" : @"语音", rid);
+            WACallHandleHiddenIncoming(sid, rid, rkey, ctx, mono ?: wrap, video, ilink, winName);
             return; // 不调用原实现，来电窗口不显示
         }
     } @catch (NSException *e) {
         WADiagLog(@"密友·来电窗口处理异常: %@", e.reason);
     }
     const char *selName = sel_getName(_cmd);
-    IMP orig = (selName && strstr(selName, "Video")) ? gWACallOrigOpenVideo : gWACallOrigOpenAudio;
+    IMP orig = NULL;
+    if (selName && strstr(selName, "openWindowWithContext")) orig = gWACallOrigOpenWindow;
+    else if (selName && strstr(selName, "Video")) orig = gWACallOrigOpenVideo;
+    else orig = gWACallOrigOpenAudio;
     if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, ctx);
 }
 
@@ -780,35 +810,131 @@ static void WACallCXReportIMP(id self, SEL _cmd, id user, int ofType, id msg, BO
     }
 }
 
-static void WACallLocalPush5IMP(id self, SEL _cmd, id wrap, id identifier, id fireDate, BOOL isFromVoipPush, BOOL shouldSilent) {
-    if (isFromVoipPush && WAConfig.shared.vaultEnabled) {
-        NSString *sid = WACallResolveSid(wrap, nil);
-        if (WACallIsHiddenSid(sid) || (sid.length == 0 && WAConfig.shared.vaultCallHangupEnabled)) {
-            WAConfig *cfg = WAConfig.shared;
-            if (cfg.vaultCallHangupEnabled || [WAConceal notifyModeForCurrentState] != WAVaultNotifyNative) {
-                WADiagLog(@"密友·已拦截通话本地推送: 来自=%@ ident=%@", sid.length ? sid : @"未知", identifier ?: @"");
-                return;
-            }
-        }
+static BOOL WACallShouldDropLocalPush(id wrap, BOOL isFromVoipPush) {
+    WAConfig *cfg = WAConfig.shared;
+    if (!cfg.vaultEnabled) return NO;
+    NSString *sid = WACallResolveSid(wrap, nil);
+    BOOL hidden = WACallIsHiddenSid(sid);
+    BOOL voipWrap = WACallWrapIsVoip(wrap);
+    BOOL callPush = isFromVoipPush || voipWrap || WACallRecentlyHandledHiddenCall();
+    if (hidden && callPush) {
+        if (cfg.vaultCallHangupEnabled || [WAConceal notifyModeForCurrentState] != WAVaultNotifyNative) return YES;
     }
-    if (gWACallOrigLocalPush5) {
+    if ((isFromVoipPush || voipWrap) && sid.length == 0 && cfg.vaultCallHangupEnabled) return YES;
+    return NO;
+}
+
+static void WACallLocalPush5IMP(id self, SEL _cmd, id wrap, id identifier, id fireDate, BOOL isFromVoipPush, BOOL shouldSilent) {
+    BOOL handled = NO;
+    @try {
+        BOOL drop = WACallShouldDropLocalPush(wrap, isFromVoipPush);
+        NSString *sid = WACallResolveSid(wrap, nil);
+        BOOL forceLog = isFromVoipPush || WACallWrapIsVoip(wrap) || (WACallIsHiddenSid(sid) && WACallRecentlyHandledHiddenCall());
+        if (drop) {
+            WACallNoteHiddenCallActive();
+            WADiagLog(@"密友·已拦截通话本地推送: 来自=%@ ident=%@ isFromVoipPush=%d",
+                      sid.length ? sid : @"未知", identifier ?: @"", isFromVoipPush ? 1 : 0);
+            handled = YES;
+        } else if (forceLog) {
+            WADiagLog(@"密友·通话本地推送放行: 来自=%@ ident=%@ isFromVoipPush=%d voipWrap=%d 策略=%@",
+                      sid.length ? sid : @"未知", identifier ?: @"", isFromVoipPush ? 1 : 0,
+                      WACallWrapIsVoip(wrap) ? 1 : 0, WAConfig.shared.vaultCallHangupEnabled ? @"开" : @"关");
+        }
+    } @catch (NSException *e) {
+        WADiagLog(@"密友·通话本地推送处理异常: %@", e.reason);
+    }
+    if (!handled && gWACallOrigLocalPush5) {
         ((void (*)(id, SEL, id, id, id, BOOL, BOOL))gWACallOrigLocalPush5)(self, _cmd, wrap, identifier, fireDate, isFromVoipPush, shouldSilent);
     }
 }
 
 static void WACallLocalPush4IMP(id self, SEL _cmd, id wrap, id fireDate, BOOL isFromVoipPush) {
-    if (isFromVoipPush && WAConfig.shared.vaultEnabled) {
-        NSString *sid = WACallResolveSid(wrap, nil);
-        if (WACallIsHiddenSid(sid) || (sid.length == 0 && WAConfig.shared.vaultCallHangupEnabled)) {
-            WAConfig *cfg = WAConfig.shared;
-            if (cfg.vaultCallHangupEnabled || [WAConceal notifyModeForCurrentState] != WAVaultNotifyNative) {
-                WADiagLog(@"密友·已拦截通话本地推送(4参): 来自=%@", sid.length ? sid : @"未知");
-                return;
-            }
+    BOOL handled = NO;
+    @try {
+        if (WACallShouldDropLocalPush(wrap, isFromVoipPush)) {
+            NSString *sid = WACallResolveSid(wrap, nil);
+            WACallNoteHiddenCallActive();
+            WADiagLog(@"密友·已拦截通话本地推送(4参): 来自=%@ isFromVoipPush=%d",
+                      sid.length ? sid : @"未知", isFromVoipPush ? 1 : 0);
+            handled = YES;
         }
+    } @catch (NSException *e) {
+        WADiagLog(@"密友·通话本地推送处理异常(4参): %@", e.reason);
     }
-    if (gWACallOrigLocalPush4) {
+    if (!handled && gWACallOrigLocalPush4) {
         ((void (*)(id, SEL, id, id, BOOL))gWACallOrigLocalPush4)(self, _cmd, wrap, fireDate, isFromVoipPush);
+    }
+}
+
+// -[MMLocalNotificationMgr onReceiveVoIPPushInfo:]：VoIP 推送（视频/群通话）本地通知入口
+static void WACallLocalNotifVoipPushIMP(id self, SEL _cmd, id pushInfo) {
+    @try {
+        NSString *sid = nil; uint64_t rid = 0, rkey = 0; BOOL video = NO, ilink = NO;
+        WACallExtract(pushInfo, nil, 0, 0, &sid, &rid, &rkey, &video, &ilink);
+        BOOL hidden = WACallIsHiddenSid(sid);
+        WADiagLog(@"密友·来电参数[VoIPPush通知]: 来自=%@ 类型=%@ 密友=%@ roomID=%llu class=%@",
+                  sid.length ? sid : @"未知", video ? @"视频" : @"语音", hidden ? @"是" : @"否", rid,
+                  pushInfo ? NSStringFromClass([pushInfo class]) : @"nil");
+        if (hidden && WAConfig.shared.vaultEnabled && WAConfig.shared.vaultCallHangupEnabled) {
+            WACallNoteHiddenCallActive();
+            WADiagLog(@"密友·已拦截VoIP推送通知(MMLocalNotificationMgr): 来自=%@", sid);
+            return;
+        }
+    } @catch (NSException *e) {
+        WADiagLog(@"密友·VoIPPush 通知处理异常: %@", e.reason);
+    }
+    if (gWACallOrigLocalNotifVoipPushInfo) {
+        ((void (*)(id, SEL, id))gWACallOrigLocalNotifVoipPushInfo)(self, _cmd, pushInfo);
+    }
+}
+
+// -[VOIPMessageMgr onReceiveVoIPPushInfo:]：VoIP 推送消息入口
+static void WACallMsgVoipPushIMP(id self, SEL _cmd, id pushInfo) {
+    @try {
+        NSString *sid = nil; uint64_t rid = 0, rkey = 0; BOOL video = NO, ilink = NO;
+        WACallExtract(pushInfo, nil, 0, 0, &sid, &rid, &rkey, &video, &ilink);
+        BOOL hidden = WACallIsHiddenSid(sid);
+        WADiagLog(@"密友·来电参数[VoIPPush消息]: 来自=%@ 类型=%@ 密友=%@ roomID=%llu class=%@",
+                  sid.length ? sid : @"未知", video ? @"视频" : @"语音", hidden ? @"是" : @"否", rid,
+                  pushInfo ? NSStringFromClass([pushInfo class]) : @"nil");
+        if (hidden && WAConfig.shared.vaultEnabled && WAConfig.shared.vaultCallHangupEnabled) {
+            WACallNoteHiddenCallActive();
+            WADiagLog(@"密友·已拦截VoIP推送消息(VOIPMessageMgr): 来自=%@", sid);
+            return;
+        }
+    } @catch (NSException *e) {
+        WADiagLog(@"密友·VoIPPush 消息处理异常: %@", e.reason);
+    }
+    if (gWACallOrigMsgVoipPushInfo) {
+        ((void (*)(id, SEL, id))gWACallOrigMsgVoipPushInfo)(self, _cmd, pushInfo);
+    }
+}
+
+// -[VoIPPushService pushRegistry:didReceiveIncomingPushWithPayload:forType:withCompletionHandler:]：只记录诊断参数
+static void WACallPushRegistryIMP(id self, SEL _cmd, id registry, id payload, id type, id completion) {
+    @try {
+        id dict = nil;
+        @try { dict = [payload valueForKey:@"dictionaryPayload"]; } @catch (NSException *e) {}
+        NSString *desc = dict ? [NSString stringWithFormat:@"%@", dict] : @"-";
+        if (desc.length > 200) desc = [[desc substringToIndex:200] stringByAppendingString:@"..."];
+        WADiagLog(@"密友·来电参数[PushKit推送]: type=%@ payload=%@", WACallStringVal(type) ?: @"-", desc);
+    } @catch (NSException *e) {}
+    if (gWACallOrigPushRegistry) {
+        ((void (*)(id, SEL, id, id, id, id))gWACallOrigPushRegistry)(self, _cmd, registry, payload, type, completion);
+    }
+}
+
+// +[VoIPPushKitNotifyService handleVoIPPushInfoContent:VoIPPushInfo:type:completion:]：只记录诊断参数
+static void WACallPushKitHandleContentIMP(id self, SEL _cmd, id content, id pushInfo, int type, id completion) {
+    @try {
+        NSString *sid = nil; uint64_t rid = 0, rkey = 0; BOOL video = NO, ilink = NO;
+        WACallExtract(pushInfo, nil, 0, 0, &sid, &rid, &rkey, &video, &ilink);
+        WADiagLog(@"密友·来电参数[PushKit内容]: type=%d 来自=%@ 密友=%@ 类型=%@ roomID=%llu infoClass=%@",
+                  type, sid.length ? sid : @"未知", WACallIsHiddenSid(sid) ? @"是" : @"否",
+                  video ? @"视频" : @"语音", rid, pushInfo ? NSStringFromClass([pushInfo class]) : @"nil");
+    } @catch (NSException *e) {}
+    if (gWACallOrigPushKitHandleContent) {
+        ((void (*)(id, SEL, id, id, int, id))gWACallOrigPushKitHandleContent)(self, _cmd, content, pushInfo, type, completion);
     }
 }
 
@@ -965,6 +1091,22 @@ static void WACallLocalPush4IMP(id self, SEL _cmd, id wrap, id fireDate, BOOL is
                 }
             }
         }
+        {
+            SEL sel = sel_registerName("onReceiveVoIPPushInfo:");
+            Method m = class_getInstanceMethod(msgCls, sel);
+            if (m) {
+                const char *enc = method_getTypeEncoding(m);
+                IMP orig = method_getImplementation(m);
+                if (enc && enc[0] == 'v' && orig && orig != (IMP)WACallMsgVoipPushIMP) {
+                    gWACallOrigMsgVoipPushInfo = orig;
+                    method_setImplementation(m, (IMP)WACallMsgVoipPushIMP);
+                    any = YES;
+                    WADiagLog(@"密友·已 hook VOIPMessageMgr onReceiveVoIPPushInfo: enc=%s", enc);
+                } else {
+                    WADiagLog(@"密友·跳过 VOIPMessageMgr onReceiveVoIPPushInfo: (enc=%s)", enc ?: "nil");
+                }
+            }
+        }
     } else {
         WADiagLog(@"密友·未找到 VOIPMessageMgr（1v1 来电消息入口不可用）");
     }
@@ -1065,6 +1207,24 @@ static void WACallLocalPush4IMP(id self, SEL _cmd, id wrap, id fireDate, BOOL is
                 WADiagLog(@"密友·VoipUIManager 无 openVideoWindowWithContext:");
             }
         }
+        {
+            SEL sel = sel_registerName("openWindowWithContext:");
+            Method m = class_getInstanceMethod(uiWinCls, sel);
+            if (m) {
+                const char *enc = method_getTypeEncoding(m);
+                IMP orig = method_getImplementation(m);
+                if (enc && enc[0] == 'v' && orig && orig != (IMP)WACallOpenWindowIMP) {
+                    gWACallOrigOpenWindow = orig;
+                    method_setImplementation(m, (IMP)WACallOpenWindowIMP);
+                    any = YES;
+                    WADiagLog(@"密友·已 hook VoipUIManager openWindowWithContext: enc=%s", enc);
+                } else {
+                    WADiagLog(@"密友·跳过 VoipUIManager openWindowWithContext: (enc=%s)", enc ?: "nil");
+                }
+            } else {
+                WADiagLog(@"密友·VoipUIManager 无 openWindowWithContext:");
+            }
+        }
     } else {
         WADiagLog(@"密友·未找到 VoipUIManager（来电窗口兜底不可用）");
     }
@@ -1087,6 +1247,41 @@ static void WACallLocalPush4IMP(id self, SEL _cmd, id wrap, id fireDate, BOOL is
             }
         } else {
             WADiagLog(@"密友·VoIPPushKitNotifyService 无 reportIncomingCallFromUser:...");
+        }
+        {
+            SEL sel = sel_registerName("handleVoIPPushInfoContent:VoIPPushInfo:type:completion:");
+            Method m = class_getClassMethod(pkCls, sel);
+            if (m) {
+                const char *enc = method_getTypeEncoding(m);
+                IMP orig = method_getImplementation(m);
+                if (enc && enc[0] == 'v' && orig && orig != (IMP)WACallPushKitHandleContentIMP) {
+                    gWACallOrigPushKitHandleContent = orig;
+                    method_setImplementation(m, (IMP)WACallPushKitHandleContentIMP);
+                    any = YES;
+                    WADiagLog(@"密友·已 hook VoIPPushKitNotifyService handleVoIPPushInfoContent: enc=%s", enc);
+                } else {
+                    WADiagLog(@"密友·跳过 VoIPPushKitNotifyService handleVoIPPushInfoContent: (enc=%s)", enc ?: "nil");
+                }
+            }
+        }
+    }
+    Class pushSvcCls = objc_getClass("VoIPPushService");
+    if (pushSvcCls) {
+        SEL sel = sel_registerName("pushRegistry:didReceiveIncomingPushWithPayload:forType:withCompletionHandler:");
+        Method m = class_getInstanceMethod(pushSvcCls, sel);
+        if (m) {
+            const char *enc = method_getTypeEncoding(m);
+            IMP orig = method_getImplementation(m);
+            if (enc && enc[0] == 'v' && orig && orig != (IMP)WACallPushRegistryIMP) {
+                gWACallOrigPushRegistry = orig;
+                method_setImplementation(m, (IMP)WACallPushRegistryIMP);
+                any = YES;
+                WADiagLog(@"密友·已 hook VoIPPushService pushRegistry: enc=%s", enc);
+            } else {
+                WADiagLog(@"密友·跳过 VoIPPushService pushRegistry: (enc=%s)", enc ?: "nil");
+            }
+        } else {
+            WADiagLog(@"密友·VoIPPushService 无 pushRegistry:didReceiveIncomingPushWithPayload:...");
         }
     }
     Class cxCls = objc_getClass("VoipCXMgr");
@@ -1136,6 +1331,20 @@ static void WACallLocalPush4IMP(id self, SEL _cmd, id wrap, id fireDate, BOOL is
                 WADiagLog(@"密友·已 hook MMLocalNotificationMgr showPush...isFromVoipPush: enc=%s", enc);
             } else {
                 WADiagLog(@"密友·跳过 MMLocalNotificationMgr showPush(4参) (enc=%s)", enc ?: "nil");
+            }
+        }
+        SEL selPush = sel_registerName("onReceiveVoIPPushInfo:");
+        Method mPush = class_getInstanceMethod(lnCls, selPush);
+        if (mPush) {
+            const char *enc = method_getTypeEncoding(mPush);
+            IMP orig = method_getImplementation(mPush);
+            if (enc && enc[0] == 'v' && orig && orig != (IMP)WACallLocalNotifVoipPushIMP) {
+                gWACallOrigLocalNotifVoipPushInfo = orig;
+                method_setImplementation(mPush, (IMP)WACallLocalNotifVoipPushIMP);
+                any = YES;
+                WADiagLog(@"密友·已 hook MMLocalNotificationMgr onReceiveVoIPPushInfo: enc=%s", enc);
+            } else {
+                WADiagLog(@"密友·跳过 MMLocalNotificationMgr onReceiveVoIPPushInfo: (enc=%s)", enc ?: "nil");
             }
         }
     } else {
