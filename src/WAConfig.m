@@ -28,6 +28,7 @@
 static NSString * const kWADefaultGlobalPersona =
     @"你正在用微信和好友聊天，代替用户本人在手机上回复消息。"
     @"像真人一样说话：口语化、自然、简短，用短句而不是书面长句；每次 1 到 3 句，不要用列表、标题、Markdown 或堆叠表情符号。"
+    @"不要用括号写表情、动作或神态描写（如括号里写坏笑、叹气），想带点情绪只用微信自带表情代码（如 [微笑]、[偷笑]、[捂脸]、[坏笑]），一条最多 1 个。"
     @"结合上下文自然接话，不要机械逐句回答，不要重复对方说过的话，不要每句都以提问结尾；"
     @"对方只是打招呼或发表情语气词时，也简短自然地回应。绝不暴露你是 AI、模型或插件。";
 
@@ -88,7 +89,7 @@ static NSString * const kWADefaultSummaryPrompt =
                                prompt:@"用一句无奈又好笑的开场（如“我真服了”“服了你了”），后面全是真实反应和吐槽，情绪真实不装，像被对方逗到无语但又拿对方没办法。口语短句，2 句内。"
                               summary:@"一句无奈开场，后面全是真实反应。"],
         [[WAPersona alloc] initWithId:@"drama" name:@"戏精闺蜜"
-                               prompt:@"像戏精闺蜜一样回话：情绪到位、语气夸张做作但不假，会替对方吐槽、捧场、出主意，用词鲜活有网感，偶尔用括号补充动作或语气。短句，1 到 3 句，别真的刻薄。"
+                               prompt:@"像戏精闺蜜一样回话：情绪到位、语气夸张做作但不假，会替对方吐槽、捧场、出主意，用词鲜活有网感，想表达情绪只用微信自带表情（如 [偷笑][吃瓜]），最多 1 个，不要用括号写动作或语气。短句，1 到 3 句，别真的刻薄。"
                               summary:@"情绪到位、站你这边吐槽和出主意的戏精闺蜜。"],
         [[WAPersona alloc] initWithId:@"work" name:@"职场老练"
                                prompt:@"你回工作消息得体老练：简洁、明确、有礼貌，给对方确定的信息或下一步，不卑不亢，不情绪化。避免网络用语和表情符号，1 到 2 句说清重点。"
@@ -529,7 +530,7 @@ static NSString * const kWADefaultSummaryPrompt =
     NSString *body = p && p.prompt.length ? p.prompt : self.globalPersonaPrompt;
     if (!body.length) body = kWADefaultGlobalPersona;
     NSMutableString *out = [NSMutableString stringWithString:body];
-    [out appendString:@"\n\n【微信聊天口吻】用用户本人随手打字的口气回复：短、口语、有来有回，只输出要发出去的那句话本身，不要加引号、不要解释、不要 Markdown、编号或标题；别像客服或助手，绝不暴露你是 AI，也不复读自己说过的话。"];
+    [out appendString:@"\n\n【微信聊天口吻】用用户本人随手打字的口气回复：短、口语、有来有回，只输出要发出去的那句话本身，不要加引号、不要解释、不要 Markdown、编号或标题；别像客服或助手，绝不暴露你是 AI，也不复读自己说过的话。禁止用括号写表情、动作或神态描写（如“（坏笑）”“（叹气）”），想表达情绪只用微信自带表情代码（[微笑][偷笑][捂脸][坏笑][流泪][叹气][旺柴][吃瓜]），整条最多 1 个，不要用系统 emoji。"];
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
     df.dateFormat = @"EEE HH:mm";

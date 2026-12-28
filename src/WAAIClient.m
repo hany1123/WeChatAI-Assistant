@@ -465,6 +465,7 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     [extra appendString:@"\n\n【最后提醒·按这个执行】"];
     [extra appendString:@"\n- 你就是本人在回微信：这次只发一句话，最多 15 个字，超过就是错的。"];
     [extra appendString:@"\n- 不解释不总结不分点，不反问结尾，不每句加表情（最多 1 个），不堆感叹号/波浪号。"];
+    [extra appendString:@"\n- 禁止用括号写神态、动作或心理描写（如括号里写坏笑、叹气、摸摸头这类表演式表达），一律不要；想带情绪时只用微信自带表情代码（[微笑][偷笑][捂脸][坏笑][流泪][叹气][旺柴][吃瓜][强]），整条最多 1 个，不要用系统 emoji。"];
     [extra appendString:@"\n- 严禁这些 AI 腔：“作为AI”“我理解你”“我明白”“当然可以”“确实”“总的来说”“首先/其次”“希望对你有帮助”“如果你需要随时告诉我”“听起来你…”“这很有趣”“值得注意的是”。"];
     [extra appendString:@"\n- 严禁假装发图/发文件：不要输出“[我发了一张图片]”“[我发了一段视频]”这类占位；你发不了图片，被要求发图就直说发不了，或直接回答对方的问题。"];
     [extra appendString:@"\n- 少用完整书面句，能省就省：嗯、啊？、行、哈哈、真的假的、咋了、我去、服了，比长句更像人。"];
@@ -507,7 +508,110 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     return NO;
 }
 
-// 回复后处理：去 Markdown/换行、压重复标点、最多留 1 个表情、硬性截短到 45 字以内（优先在句末标点断）
+// 括号里的文字是否像“坏笑 / 叹气 / 摸摸头”这类表演式的神态动作描写
+- (BOOL)isStageDirectionText:(NSString *)inner {
+    if (inner.length < 1 || inner.length > 12) return NO;
+    NSString *t = [inner stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (!t.length) return NO;
+    static NSString * const kWords =
+        @"坏笑|偷笑|奸笑|冷笑|苦笑|微笑|大笑|憨笑|傻笑|笑死|笑哭|笑喷|笑cry|咧嘴|龇牙|呲牙|嘿嘿|哈哈|嘻嘻|"
+        @"叹气|无奈|无语|沉默|尴尬|认真|严肃|一本正经|委屈|巴巴|无辜|害羞|脸红|得意|傲娇|生气|愤怒|抓狂|崩溃|"
+        @"震惊|惊讶|疑惑|心虚|嫌弃|不屑|期待|兴奋|激动|开心|高兴|难过|伤心|流泪|抽泣|哽咽|快哭|"
+        @"点头|摇头|歪头|低头|抬头|转头|回头|摸头|摸摸|拍拍|拍肩|抱抱|拥抱|比心|鼓掌|拍手|叉腰|耸肩|摊手|挥手|摆手|招手|举手|"
+        @"扶额|托腮|捂脸|捂嘴|挑眉|皱眉|眯眼|翻白眼|白眼|瞪眼|眨眼|wink|撇嘴|嘟嘴|抿嘴|咬唇|吐舌|咳嗽|清嗓|喝水|深吸|哈欠|伸懒腰|"
+        @"打滚|瘫|溜了|跑路|躲|转身|探头|冒头|围观|吃瓜|狗头|doge|smile|laugh|sigh|shrug|facepalm|nod|thinking|chuckle|grin|smirk|blush|panic|sweat|speechless|awkward|serious|shy|cry|sad|happy|angry|confused";
+    if (t.length >= 2 && [kWords containsString:t]) return YES;
+    NSString *low = t.lowercaseString;
+    if (low.length >= 2 && [kWords containsString:low]) return YES;
+    // 以身体部位/表情相关字结尾（如 搓手、捏脸、眨巴眼、吐舌头）
+    static NSString * const kEnds = @"笑脸眼头手嘴心气声眉鼻耳牙唇舌腮腰脚腿肩背胸肚泪汗抱拍摇点转眨瞪眯捂摊耸叉挥摆招举哭喊叫盯瞧瞅";
+    unichar last = [t characterAtIndex:t.length - 1];
+    if ([kEnds rangeOfString:[NSString stringWithCharacters:&last length:1]].location != NSNotFound) return YES;
+    return NO;
+}
+
+// 删除括号/星号包裹的表情、神态、动作描写，防止发出“（坏笑）”这类文字
+- (NSString *)stripStageDirections:(NSString *)s {
+    if (!s.length) return s;
+    NSMutableString *res = [NSMutableString string];
+    NSUInteger i = 0, n = s.length;
+    while (i < n) {
+        unichar c = [s characterAtIndex:i];
+        unichar closeC = 0;
+        if (c == 0xFF08) closeC = 0xFF09;       // （）
+        else if (c == 0x3010) closeC = 0x3011;  // 【】
+        else if (c == '(') closeC = ')';
+        else if (c == '*') closeC = '*';
+        if (closeC) {
+            NSString *closeStr = [NSString stringWithCharacters:&closeC length:1];
+            NSRange r = [s rangeOfString:closeStr options:0 range:NSMakeRange(i + 1, n - i - 1)];
+            if (r.location != NSNotFound) {
+                NSUInteger innerLen = r.location - i - 1;
+                if (innerLen > 0 && innerLen <= 12) {
+                    NSString *inner = [s substringWithRange:NSMakeRange(i + 1, innerLen)];
+                    if ([self isStageDirectionText:inner]) { i = r.location + 1; continue; }
+                }
+            }
+        }
+        NSRange cr = [s rangeOfComposedCharacterSequenceAtIndex:i];
+        [res appendString:[s substringWithRange:cr]];
+        i = cr.location + cr.length;
+    }
+    return res;
+}
+
+// 只保留微信自带表情代码（如 [微笑] [捂脸]），整条最多 1 个；非官方/自造的方括号占位直接丢弃
+- (NSString *)sanitizeWeChatEmojiCodes:(NSString *)s found:(BOOL *)found {
+    if (found) *found = NO;
+    if (!s.length) return s ?: @"";
+    static NSString * const kOfficial =
+        @"微笑 撇嘴 色 发呆 得意 流泪 害羞 闭嘴 睡 大哭 尴尬 发怒 调皮 呲牙 惊讶 难过 酷 冷汗 抓狂 吐 偷笑 愉快 白眼 傲慢 饥饿 困 惊恐 流汗 憨笑 悠闲 奋斗 咒骂 疑问 嘘 晕 折磨 衰 骷髅 敲打 再见 擦汗 抠鼻 鼓掌 糗大了 坏笑 左哼哼 右哼哼 哈欠 鄙视 委屈 快哭了 阴险 亲亲 吓 可怜 菜刀 西瓜 啤酒 篮球 乒乓 咖啡 饭 猪头 玫瑰 凋谢 示爱 爱心 心碎 蛋糕 闪电 炸弹 刀 足球 瓢虫 便便 月亮 太阳 礼物 拥抱 强 弱 握手 胜利 抱拳 勾引 拳头 差劲 爱你 NO OK 爱情 飞吻 跳跳 发抖 怄火 转圈 磕头 回头 跳绳 投降 激动 乱舞 献吻 左太极 右太极 嘿哈 捂脸 奸笑 机智 皱眉 耶 吃瓜 加油 汗 天啊 翻白眼 破涕为笑 旺柴 社会社会 打脸 哇 叹气 苦涩 裂开 让我看看 666 可爱 好的 收到 辛苦了 摸鱼 柠檬 跪了 生病 难受 炸了";
+    static NSString * const kAlias = @"狗头=旺柴|doge=旺柴|Doge=旺柴|笑cry=流泪|笑哭=流泪|捂脸笑=捂脸|偷笑=偷笑|no=NO|ok=OK";
+    NSArray<NSString *> *official = [kOfficial componentsSeparatedByString:@" "];
+    NSArray<NSString *> *aliases = [kAlias componentsSeparatedByString:@"|"];
+    NSCharacterSet *letters = [NSCharacterSet letterCharacterSet];
+    NSMutableString *out = [NSMutableString string];
+    BOOL kept = NO;
+    NSUInteger i = 0, n = s.length;
+    while (i < n) {
+        unichar c = [s characterAtIndex:i];
+        if (c == '[') {
+            NSRange r = [s rangeOfString:@"]" options:0 range:NSMakeRange(i + 1, n - i - 1)];
+            if (r.location != NSNotFound) {
+                NSUInteger innerLen = r.location - i - 1;
+                if (innerLen >= 1 && innerLen <= 6) {
+                    NSString *inner = [s substringWithRange:NSMakeRange(i + 1, innerLen)];
+                    // 仅纯中文/字母的方括号内容视作表情代码候选；含数字或符号的当普通文本保留
+                    if ([[inner stringByTrimmingCharactersInSet:letters] length] == 0) {
+                        NSString *mapped = inner;
+                        if (![official containsObject:mapped]) {
+                            for (NSString *pair in aliases) {
+                                NSArray<NSString *> *kv = [pair componentsSeparatedByString:@"="];
+                                if (kv.count == 2 && [kv[0] isEqualToString:mapped]) { mapped = kv[1]; break; }
+                            }
+                        }
+                        if ([official containsObject:mapped]) {
+                            if (!kept) {
+                                [out appendFormat:@"[%@]", mapped];
+                                kept = YES;
+                                if (found) *found = YES;
+                            }
+                        }
+                        // 未匹配官方表情（如自造 [狗头] 或占位文字）直接丢弃
+                        i = r.location + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        NSRange cr = [s rangeOfComposedCharacterSequenceAtIndex:i];
+        [out appendString:[s substringWithRange:cr]];
+        i = cr.location + cr.length;
+    }
+    return out;
+}
+
+// 回复后处理：去 Markdown/换行、清理括号表演式描写、只留微信表情、压重复标点、硬性截短到 45 字以内（优先在句末标点断）
 - (NSString *)shortenReply:(NSString *)text {
     if (!text.length) return text;
     NSString *s = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -517,12 +621,21 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     s = [s stringByReplacingOccurrencesOfString:@"#" withString:@""];
     s = [s stringByReplacingOccurrencesOfString:@"\r" withString:@""];
     s = [s stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
-    NSArray<NSArray<NSString *> *> *pairs = @[@[@"！！", @"！"], @[@"？？", @"？"], @[@"。。", @"。"], @[@"，，", @"，"], @[@"~~~~", @"~"], @[@"~~", @"~"], @[@"!!", @"!"], @[@"??", @"?"]];
+    NSString *beforeClean = s;
+    s = [self stripStageDirections:s];
+    BOOL hasWeChatEmoji = NO;
+    s = [self sanitizeWeChatEmojiCodes:s found:&hasWeChatEmoji];
+    if (![s isEqualToString:beforeClean]) {
+        WADiagLog(@"已清理括号表情/非微信表情: %lu -> %lu 字", (unsigned long)beforeClean.length, (unsigned long)s.length);
+    }
+    s = [s stringByReplacingOccurrencesOfString:@"  " withString:@" "];
+    NSArray<NSArray<NSString *> *> *pairs = @[@[@"！！", @"！"], @[@"？？", @"？"], @[@"。。", @"。"], @[@"，，", @"，"], @[@"~~~~", @"~"], @[@"~~", @"~"], @[@"!!", @"!"], @[@"??", @"?"], @[@" ，", @"，"], @[@" 。", @"。"], @[@"！ ", @"！"], @[@"？ ", @"？"]];
     for (NSInteger k = 0; k < 3; k++) {
         for (NSArray<NSString *> *pr in pairs) s = [s stringByReplacingOccurrencesOfString:pr[0] withString:pr[1]];
     }
+    s = [s stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"，,、；;：: "]];
     NSMutableString *out = [NSMutableString string];
-    NSInteger emojiCount = 0;
+    NSInteger emojiCount = hasWeChatEmoji ? 1 : 0;
     NSUInteger i = 0;
     while (i < s.length) {
         NSRange cr = [s rangeOfComposedCharacterSequenceAtIndex:i];
@@ -753,6 +866,7 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
             NSString *t = [l stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
             if (t.length) { line = t; break; }
         }
+        line = [self shortenReply:line];
         if (completion) completion(line, nil);
     }];
 }
