@@ -124,6 +124,10 @@
     if ([k isEqualToString:@"persona"]) {
         NSString *pid = [c sessionPersonaId:self.session];
         NSString *name = pid ? ([c personaWithId:pid].name ?: @"自然好友") : ([c personaWithId:c.currentPersonaId].name ?: @"自然好友");
+        NSString *tid = [c sessionTraitId:self.session];
+        NSString *effectiveTid = tid ?: (c.currentTraitId.length ? c.currentTraitId : nil);
+        WAPersona *tp = effectiveTid ? [c personaWithId:effectiveTid] : nil;
+        if (tp) name = [NSString stringWithFormat:@"%@ + %@", name, tp.name];
         return pid ? [NSString stringWithFormat:@"%@（独立）", name] : [NSString stringWithFormat:@"%@（跟随全局）", name];
     }
     if ([k isEqualToString:@"styleProfile"]) {
@@ -360,12 +364,13 @@
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) return @"默认";
     if (section == 1) return @"内置回复人设（仅当前聊天独立生效）";
-    if (section == 2) return @"人物性格（仅当前聊天独立生效）";
+    if (section == 2) return @"人物性格（可与上方人设同时生效）";
     return @"自定义人设";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"跟随全局人设时，在「设置 → 人设」切换全局人设会同步影响当前聊天；选择下方人设后当前聊天独立使用，不影响其他会话。";
+    if (section == 2) return @"人设和人物性格相互独立、可以同时选：人设决定场景和定位，人物性格决定语气和反应；不选性格则跟随全局性格设置。";
     if (section == 3 && self.customList.count == 0) return @"暂无自定义人设，可到「设置 → 人设」新增。";
     return nil;
 }
@@ -373,7 +378,7 @@
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
     if (section == 1) return (NSInteger)[self presetsWithTrait:NO].count;
-    if (section == 2) return (NSInteger)[self presetsWithTrait:YES].count;
+    if (section == 2) return (NSInteger)[self presetsWithTrait:YES].count + 1; // 首行：跟随全局性格
     return (NSInteger)self.customList.count;
 }
 
@@ -389,10 +394,21 @@
         title = @"跟随全局";
         subtitle = [NSString stringWithFormat:@"当前全局人设：%@", g.name ?: @"自然好友"];
         selected = ([c sessionPersonaId:self.session] == nil);
+    } else if (indexPath.section == 2) {
+        if (indexPath.row == 0) {
+            WAPersona *gt = c.currentTraitId.length ? [c personaWithId:c.currentTraitId] : nil;
+            title = @"跟随全局";
+            subtitle = gt ? [NSString stringWithFormat:@"当前全局人物性格：%@", gt.name] : @"当前全局未设置人物性格";
+            selected = ([c sessionTraitId:self.session] == nil);
+        } else {
+            WAPersona *p = [self presetsWithTrait:YES][(NSUInteger)indexPath.row - 1];
+            title = p.name;
+            subtitle = p.summary ?: @"";
+            selected = [[c sessionTraitId:self.session] isEqualToString:p.pid];
+        }
     } else {
         WAPersona *p = nil;
         if (indexPath.section == 1) p = [self presetsWithTrait:NO][(NSUInteger)indexPath.row];
-        else if (indexPath.section == 2) p = [self presetsWithTrait:YES][(NSUInteger)indexPath.row];
         else p = self.customList[(NSUInteger)indexPath.row];
         title = p.name;
         subtitle = p.summary ?: @"";
@@ -424,18 +440,23 @@
     WAConfig *c = WAConfig.shared;
     if (indexPath.section == 0) {
         [c setSessionPersonaId:nil forSession:self.session];
+    } else if (indexPath.section == 1) {
+        WAPersona *p = [self presetsWithTrait:NO][(NSUInteger)indexPath.row];
+        [c setSessionPersonaId:p.pid forSession:self.session];
+    } else if (indexPath.section == 2) {
+        // 人物性格与场景人设分开存储，互不覆盖，可同时生效
+        if (indexPath.row == 0) {
+            [c setSessionTraitId:nil forSession:self.session];
+        } else {
+            WAPersona *tp = [self presetsWithTrait:YES][(NSUInteger)indexPath.row - 1];
+            [c setSessionTraitId:tp.pid forSession:self.session];
+        }
     } else {
-        WAPersona *p = nil;
-        if (indexPath.section == 1) p = [self presetsWithTrait:NO][(NSUInteger)indexPath.row];
-        else if (indexPath.section == 2) p = [self presetsWithTrait:YES][(NSUInteger)indexPath.row];
-        else p = self.customList[(NSUInteger)indexPath.row];
+        WAPersona *p = self.customList[(NSUInteger)indexPath.row];
         [c setSessionPersonaId:p.pid forSession:self.session];
     }
     [self reloadPersonas];
     [tableView reloadData];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self.navigationController popViewControllerAnimated:YES];
-    });
 }
 
 @end

@@ -171,9 +171,11 @@ static NSString * const kWADefaultSummaryPrompt =
 
     self.globalPersonaPrompt = kWADefaultGlobalPersona;
     self.currentPersonaId = @"natural";
+    self.currentTraitId = @"";
     self.presets = [self defaultPresets];
     self.customPersonas = @[];
     self.perSessionPersona = @{};
+    self.perSessionTrait = @{};
 
     self.summaryEnabled = YES;
     self.summaryTrigger = @"#总结";
@@ -258,9 +260,11 @@ static NSString * const kWADefaultSummaryPrompt =
         @"persona": @{
             @"global": self.globalPersonaPrompt,
             @"current": self.currentPersonaId,
+            @"trait": self.currentTraitId ?: @"",
             @"presets": presets,
             @"custom": custom,
-            @"perSession": self.perSessionPersona
+            @"perSession": self.perSessionPersona,
+            @"perSessionTrait": self.perSessionTrait ?: @{}
         },
         @"summary": @{
             @"enabled": @(self.summaryEnabled),
@@ -372,12 +376,20 @@ static NSString * const kWADefaultSummaryPrompt =
     if ([persona isKindOfClass:[NSDictionary class]]) {
         if (persona[@"global"]) self.globalPersonaPrompt = WAStringOrEmpty(persona[@"global"]);
         if (persona[@"current"]) self.currentPersonaId = WAStringOrEmpty(persona[@"current"]);
+        if ([persona[@"trait"] isKindOfClass:[NSString class]]) self.currentTraitId = WAStringOrEmpty(persona[@"trait"]);
         if ([persona[@"perSession"] isKindOfClass:[NSDictionary class]]) {
             NSMutableDictionary *m = [NSMutableDictionary dictionary];
             for (NSString *k in persona[@"perSession"]) {
                 m[k] = WAStringOrEmpty(persona[@"perSession"][k]);
             }
             self.perSessionPersona = m;
+        }
+        if ([persona[@"perSessionTrait"] isKindOfClass:[NSDictionary class]]) {
+            NSMutableDictionary *m = [NSMutableDictionary dictionary];
+            for (NSString *k in persona[@"perSessionTrait"]) {
+                m[k] = WAStringOrEmpty(persona[@"perSessionTrait"][k]);
+            }
+            self.perSessionTrait = m;
         }
         // 内置人设始终以当前版本为准：旧版 config.json 里可能存着早期 5 个旧预设，
         // 若沿用会导致新版内置的「锤子助手」人设列表不出现；自定义人设仍从 custom 读取。
@@ -390,10 +402,37 @@ static NSString * const kWADefaultSummaryPrompt =
             }
             self.customPersonas = arr;
         }
+        // v1.11.11 及更早版本把人物性格直接存进 currentPersonaId / perSessionPersona，
+        // 这里迁移到独立的 currentTraitId / perSessionTrait，与场景人设解耦（两者可同时选中）。
+        if ([self isTraitId:self.currentPersonaId]) {
+            if (!self.currentTraitId.length) self.currentTraitId = self.currentPersonaId;
+            self.currentPersonaId = @"natural";
+            WAPersona *nat = nil;
+            for (WAPersona *p in self.presets) { if ([p.pid isEqualToString:@"natural"]) { nat = p; break; } }
+            self.globalPersonaPrompt = nat.prompt ?: kWADefaultGlobalPersona;
+        }
+        if (self.perSessionPersona.count) {
+            NSMutableDictionary *pm = [NSMutableDictionary dictionaryWithDictionary:self.perSessionPersona];
+            NSMutableDictionary *tm = [NSMutableDictionary dictionaryWithDictionary:self.perSessionTrait ?: @{}];
+            BOOL changed = NO;
+            for (NSString *sid in [pm copy]) {
+                NSString *pid = pm[sid];
+                if ([self isTraitId:pid]) {
+                    if (!tm[sid].length) tm[sid] = pid;
+                    [pm removeObjectForKey:sid];
+                    changed = YES;
+                }
+            }
+            if (changed) {
+                self.perSessionPersona = [pm copy];
+                self.perSessionTrait = [tm copy];
+            }
+        }
     }
-    if (![self personaWithId:self.currentPersonaId]) {
+    if (![self personaWithId:self.currentPersonaId] || [self isTraitId:self.currentPersonaId]) {
         self.currentPersonaId = @"natural";
     }
+    if (self.currentTraitId.length && ![self isTraitId:self.currentTraitId]) self.currentTraitId = @"";
     NSDictionary *summary = root[@"summary"];
     if ([summary isKindOfClass:[NSDictionary class]]) {
         if (summary[@"enabled"]) self.summaryEnabled = [summary[@"enabled"] boolValue];
@@ -501,10 +540,21 @@ static NSString * const kWADefaultSummaryPrompt =
     return nil;
 }
 
+// 人物性格预设的 id 统一以 t_ 开头（与场景人设、自定义人设区分开）
+- (BOOL)isTraitId:(NSString *)pid {
+    if (![pid isKindOfClass:[NSString class]] || !pid.length) return NO;
+    if (![pid hasPrefix:@"t_"]) return NO;
+    for (WAPersona *p in self.presets) {
+        if ([p.pid isEqualToString:pid]) return YES;
+    }
+    return NO;
+}
+
 - (NSString *)sessionPersonaId:(NSString *)session {
     if (!session.length) return nil;
     id pid = self.perSessionPersona[session];
     if (![pid isKindOfClass:[NSString class]] || ![(NSString *)pid length]) return nil;
+    if ([self isTraitId:(NSString *)pid]) return nil; // 性格不占场景人设位
     if (![self personaWithId:(NSString *)pid]) return nil; // 已删除的独立人设 → 自动回退为跟随全局
     return (NSString *)pid;
 }
@@ -512,24 +562,54 @@ static NSString * const kWADefaultSummaryPrompt =
 - (void)setSessionPersonaId:(NSString *)pid forSession:(NSString *)session {
     if (!session.length) return;
     NSMutableDictionary *m = [NSMutableDictionary dictionaryWithDictionary:self.perSessionPersona ?: @{}];
-    if (pid.length && [self personaWithId:pid]) {
+    if (pid.length && [self personaWithId:pid] && ![self isTraitId:pid]) {
         m[session] = pid;
     } else {
         [m removeObjectForKey:session];
     }
     self.perSessionPersona = [m copy];
     [self save];
-    WAPersona *p = pid.length ? [self personaWithId:pid] : nil;
+    WAPersona *p = (pid.length && ![self isTraitId:pid]) ? [self personaWithId:pid] : nil;
     WADiagLog(@"当前聊天人设切换: session=%@ -> %@", session,
+              p ? [NSString stringWithFormat:@"%@(%@)", p.name, p.pid] : @"跟随全局");
+}
+
+- (NSString *)sessionTraitId:(NSString *)session {
+    if (!session.length) return nil;
+    id tid = self.perSessionTrait[session];
+    if (![tid isKindOfClass:[NSString class]] || ![(NSString *)tid length]) return nil;
+    if (![self isTraitId:(NSString *)tid]) return nil; // 无效/已下架的性格 → 回退为跟随全局性格
+    return (NSString *)tid;
+}
+
+- (void)setSessionTraitId:(NSString *)tid forSession:(NSString *)session {
+    if (!session.length) return;
+    NSMutableDictionary *m = [NSMutableDictionary dictionaryWithDictionary:self.perSessionTrait ?: @{}];
+    if (tid.length && [self isTraitId:tid]) {
+        m[session] = tid;
+    } else {
+        [m removeObjectForKey:session];
+    }
+    self.perSessionTrait = [m copy];
+    [self save];
+    WAPersona *p = tid.length ? [self personaWithId:tid] : nil;
+    WADiagLog(@"当前聊天人物性格切换: session=%@ -> %@", session,
               p ? [NSString stringWithFormat:@"%@(%@)", p.name, p.pid] : @"跟随全局");
 }
 
 - (NSString *)systemPromptForSession:(NSString *)session {
     NSString *pid = [self sessionPersonaId:session] ?: self.currentPersonaId;
+    if ([self isTraitId:pid]) pid = @"natural";
     WAPersona *p = [self personaWithId:pid];
     NSString *body = p && p.prompt.length ? p.prompt : self.globalPersonaPrompt;
     if (!body.length) body = kWADefaultGlobalPersona;
     NSMutableString *out = [NSMutableString stringWithString:body];
+    // 人物性格与场景人设相互独立、可同时选中：性格提示词叠加在人设之后
+    NSString *tid = [self sessionTraitId:session] ?: (self.currentTraitId.length ? self.currentTraitId : nil);
+    WAPersona *tp = tid.length ? [self personaWithId:tid] : nil;
+    if (tp && tp.prompt.length) {
+        [out appendFormat:@"\n\n【当前人物性格：%@（叠加在上面的人设之上，语气、用词和反应方式都按这个性格来，人设的场景定位保持不变）】\n%@", tp.name, tp.prompt];
+    }
     [out appendString:@"\n\n【微信聊天口吻】用用户本人随手打字的口气回复：短、口语、有来有回，只输出要发出去的那句话本身，不要加引号、不要解释、不要 Markdown、编号或标题；别像客服或助手，绝不暴露你是 AI，也不复读自己说过的话。禁止用括号写表情、动作或神态描写（如“（坏笑）”“（叹气）”），想表达情绪只用微信自带表情代码（[微笑][偷笑][捂脸][坏笑][流泪][叹气][旺柴][吃瓜]），整条最多 1 个，不要用系统 emoji。"];
     NSDateFormatter *df = [[NSDateFormatter alloc] init];
     df.locale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];

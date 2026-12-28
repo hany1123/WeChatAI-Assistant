@@ -40,9 +40,11 @@
 
 @property (nonatomic, copy) NSString *globalPersonaPrompt;
 @property (nonatomic, copy) NSString *currentPersonaId;
+@property (nonatomic, copy) NSString *currentTraitId;   // 人物性格（t_ 开头），与场景人设相互独立、可同时生效；空=不叠加
 @property (nonatomic, copy) NSArray<WAPersona *> *presets;
 @property (nonatomic, copy) NSArray<WAPersona *> *customPersonas;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *perSessionPersona;
+@property (nonatomic, copy) NSDictionary<NSString *, NSString *> *perSessionTrait;
 
 @property (nonatomic, assign) BOOL summaryEnabled;
 @property (nonatomic, copy) NSString *summaryTrigger;
@@ -96,6 +98,9 @@ typedef NS_ENUM(NSInteger, WAVaultNotifyMode) {
 - (NSString *)systemPromptForSession:(NSString *)session;
 - (NSString *)sessionPersonaId:(NSString *)session;
 - (void)setSessionPersonaId:(NSString *)pid forSession:(NSString *)session;
+- (BOOL)isTraitId:(NSString *)pid;
+- (NSString *)sessionTraitId:(NSString *)session;
+- (void)setSessionTraitId:(NSString *)tid forSession:(NSString *)session;
 - (BOOL)isSessionAllowed:(NSString *)session;
 - (void)setSessionEnabled:(NSString *)session enabled:(BOOL)enabled;
 - (BOOL)isSessionHidden:(NSString *)session;

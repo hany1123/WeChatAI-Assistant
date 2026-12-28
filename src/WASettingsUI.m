@@ -210,9 +210,11 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
         self.headerStatusLabel.text = @"已停用 · 在下方打开「启用插件」";
         self.headerStatusLabel.textColor = [UIColor secondaryLabelColor];
     } else {
+        NSString *pname = [c personaWithId:c.currentPersonaId].name ?: @"自然好友";
+        WAPersona *tp = c.currentTraitId.length ? [c personaWithId:c.currentTraitId] : nil;
+        if (tp) pname = [NSString stringWithFormat:@"%@ + %@", pname, tp.name];
         self.headerStatusLabel.text = [NSString stringWithFormat:@"运行中 · 已开启 %lu 个会话 · 人设：%@",
-                                       (unsigned long)c.allowedSessions.count,
-                                       [c personaWithId:c.currentPersonaId].name ?: @"自然好友"];
+                                       (unsigned long)c.allowedSessions.count, pname];
         self.headerStatusLabel.textColor = [UIColor systemGreenColor];
     }
 }
@@ -389,7 +391,11 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
     if ([k isEqualToString:@"scope"]) return @"按会话开关（默认关）";
     if ([k isEqualToString:@"sessions"]) return [NSString stringWithFormat:@"%lu 个会话", (unsigned long)c.allowedSessions.count];
     if ([k isEqualToString:@"keywords"]) return c.keywords.count ? [c.keywords componentsJoinedByString:@"、"] : @"全部消息";
-    if ([k isEqualToString:@"persona"]) return [c personaWithId:c.currentPersonaId].name ?: @"自然好友";
+    if ([k isEqualToString:@"persona"]) {
+        NSString *name = [c personaWithId:c.currentPersonaId].name ?: @"自然好友";
+        WAPersona *tp = c.currentTraitId.length ? [c personaWithId:c.currentTraitId] : nil;
+        return tp ? [NSString stringWithFormat:@"%@ + %@", name, tp.name] : name;
+    }
     if ([k isEqualToString:@"managePersona"]) return [NSString stringWithFormat:@"%lu 个", (unsigned long)c.customPersonas.count];
     if ([k isEqualToString:@"styleProfile"]) return [[WAMemory shared] styleForSession:WAFindCurrentChatSession()].length ? @"已学习" : @"未学习";
     if ([k isEqualToString:@"viewMemory"]) return [[WAMemory shared] memoryForSession:WAFindCurrentChatSession()].length ? @"查看" : @"暂无";
@@ -782,65 +788,98 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) return @"内置回复人设 · 为不同聊天场景准备";
-    if (section == 1) return @"人物性格 · 换一种性格回消息";
+    if (section == 1) return @"人物性格 · 可与上方人设同时生效";
     return @"自定义人设";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"选中后立刻生效。配合「记忆与拟人 → 模仿我的说话风格」，AI 会用更接近你本人的口吻说话。";
-    if (section == 1) return @"人物性格决定说话的语气和反应方式，可在「当前聊天人设」里为单个会话单独指定。";
+    if (section == 0) return @"选中后立刻生效。人设决定聊天的场景和定位，可以和下方的人物性格叠加使用；配合「记忆与拟人 → 模仿我的说话风格」会更贴近你本人的口吻。";
+    if (section == 1) return @"人设和人物性格相互独立、可以同时选：先按人设的场景口吻，再叠加性格的语气和反应；也可以只选其中一个。单个聊天的独立设置见「当前聊天人设」。";
     return @"自定义人设可左滑删除。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return (NSInteger)[self presetsWithTrait:NO].count;
-    if (section == 1) return (NSInteger)[self presetsWithTrait:YES].count;
+    if (section == 1) return (NSInteger)[self presetsWithTrait:YES].count + 1; // 首行：不使用人物性格
     return (NSInteger)self.customList.count;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    WAConfig *c = WAConfig.shared;
     WAPersona *p = nil;
-    if (indexPath.section == 0) p = [self presetsWithTrait:NO][(NSUInteger)indexPath.row];
-    else if (indexPath.section == 1) p = [self presetsWithTrait:YES][(NSUInteger)indexPath.row];
-    else p = self.customList[(NSUInteger)indexPath.row];
+    NSString *title = @"";
+    NSString *subtitle = @"";
+    BOOL selected = NO;
+    if (indexPath.section == 0) {
+        p = [self presetsWithTrait:NO][(NSUInteger)indexPath.row];
+        title = p.name;
+        subtitle = p.summary ?: @"";
+        selected = [p.pid isEqualToString:c.currentPersonaId];
+    } else if (indexPath.section == 1) {
+        if (indexPath.row == 0) {
+            title = @"不使用人物性格";
+            subtitle = @"只按上面选中的场景人设来回复";
+            selected = (c.currentTraitId.length == 0);
+        } else {
+            p = [self presetsWithTrait:YES][(NSUInteger)indexPath.row - 1];
+            title = p.name;
+            subtitle = p.summary ?: @"";
+            selected = [p.pid isEqualToString:c.currentTraitId];
+        }
+    } else {
+        p = self.customList[(NSUInteger)indexPath.row];
+        title = p.name;
+        subtitle = p.summary ?: @"";
+        selected = [p.pid isEqualToString:c.currentPersonaId];
+    }
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
     if (@available(iOS 14.0, *)) {
         UIListContentConfiguration *content = [UIListContentConfiguration subtitleCellConfiguration];
-        content.text = p.name;
+        content.text = title;
         content.textProperties.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-        content.secondaryText = p.summary.length ? p.summary : @"";
+        content.secondaryText = subtitle.length ? subtitle : @"";
         content.secondaryTextProperties.numberOfLines = 2;
         content.secondaryTextProperties.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
         content.secondaryTextProperties.color = [UIColor secondaryLabelColor];
         [cell setContentConfiguration:content];
     } else {
-        cell.textLabel.text = p.name;
+        cell.textLabel.text = title;
         cell.textLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-        cell.detailTextLabel.text = p.summary;
+        cell.detailTextLabel.text = subtitle;
         cell.detailTextLabel.numberOfLines = 2;
         cell.detailTextLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
         cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     }
-    cell.accessoryType = [p.pid isEqualToString:WAConfig.shared.currentPersonaId] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    WAConfig *c = WAConfig.shared;
+    if (indexPath.section == 1) {
+        // 人物性格与场景人设分开存储，互不覆盖
+        WAPersona *tp = nil;
+        if (indexPath.row == 0) {
+            c.currentTraitId = @"";
+        } else {
+            tp = [self presetsWithTrait:YES][(NSUInteger)indexPath.row - 1];
+            c.currentTraitId = tp.pid;
+        }
+        [c save];
+        WADiagLog(@"人物性格切换: %@", tp ? [NSString stringWithFormat:@"%@ (%@)", tp.name, tp.pid] : @"不使用");
+        [tableView reloadData];
+        return; // 留在当前页，方便继续选/改场景人设，两项可同时勾选
+    }
     WAPersona *p = nil;
     if (indexPath.section == 0) p = [self presetsWithTrait:NO][(NSUInteger)indexPath.row];
-    else if (indexPath.section == 1) p = [self presetsWithTrait:YES][(NSUInteger)indexPath.row];
     else p = self.customList[(NSUInteger)indexPath.row];
-    WAConfig *c = WAConfig.shared;
     c.currentPersonaId = p.pid;
     c.globalPersonaPrompt = p.prompt;
     [c save];
     WADiagLog(@"人设切换: %@ (%@)", p.name, p.pid);
-    [self.tableView reloadData];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self.navigationController popViewControllerAnimated:YES];
-    });
+    [tableView reloadData];
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
