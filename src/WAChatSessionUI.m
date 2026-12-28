@@ -66,7 +66,6 @@
     NSMutableArray<NSArray<NSDictionary *> *> *sections = [NSMutableArray arrayWithArray:@[
         @[
             [self row:@"sessionAutoReply" type:@"sw" title:@"自动回复当前聊天"],
-            [self row:@"sessionWhitelist" type:@"val" title:@"允许当前聊天自动回复"],
             [self row:@"persona" type:@"val" title:@"当前人设"]
         ],
         @[
@@ -118,9 +117,6 @@
 - (NSString *)valueForRow:(NSDictionary *)row {
     NSString *k = row[@"k"];
     WAConfig *c = WAConfig.shared;
-    if ([k isEqualToString:@"sessionAutoReply"] || [k isEqualToString:@"sessionWhitelist"]) {
-        return [c isSessionAllowed:self.session] ? @"已开启" : @"未开启";
-    }
     if ([k isEqualToString:@"persona"]) {
         NSString *pid = [c sessionPersonaId:self.session];
         NSString *name = pid ? ([c personaWithId:pid].name ?: @"自然好友") : ([c personaWithId:c.currentPersonaId].name ?: @"自然好友");
@@ -239,12 +235,6 @@
     NSDictionary *row = self.sections[(NSUInteger)indexPath.section][(NSUInteger)indexPath.row];
     NSString *k = row[@"k"];
     WAConfig *c = WAConfig.shared;
-    if ([k isEqualToString:@"sessionWhitelist"]) {
-        BOOL now = ![c isSessionAllowed:self.session];
-        [c setSessionEnabled:self.session enabled:now];
-        [self.tableView reloadData];
-        return;
-    }
     if ([k isEqualToString:@"persona"]) {
         WAChatPersonaPickerViewController *picker = [[WAChatPersonaPickerViewController alloc] initWithSession:self.session];
         [self.navigationController pushViewController:picker animated:YES];

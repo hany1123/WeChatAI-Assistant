@@ -72,7 +72,7 @@ REQUIRED = [
     b'WAFriendVaultViewController', b'WAContactPickerViewController',
     b'WAChatSessionViewController', b'presentPanelForController:',
     '当前聊天设置'.encode('utf-16-le'), '自动回复当前聊天'.encode('utf-16-le'),
-    '允许当前聊天自动回复'.encode('utf-16-le'), '已记录的消息条数'.encode('utf-16-le'),
+    '已记录的消息条数'.encode('utf-16-le'),
     '立即向当前聊天发起话题'.encode('utf-16-le'),
     b'WAConceal', b'motionEnded:withEvent:', b'UITextFieldTextDidChangeNotification',
     b'addNotificationRequest:withCompletionHandler:', b'evaluatePolicy:localizedReason:reply:', b'LAContext',
