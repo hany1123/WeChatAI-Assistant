@@ -11,7 +11,6 @@
 #import "WAFriendVault.h"
 #import "WAConfig.h"
 #import "WAConceal.h"
-#import "WAUnreadGuard.h"
 #include <string.h>
 #include <stdint.h>
 
@@ -588,7 +587,6 @@ static void WAReloadContactsIMP(id self, SEL _cmd) {
     } @catch (NSException *e) {
         WADiagLog(@"密友·刷新会话列表异常: %@", e.reason);
     }
-    @try { [WAUnreadGuard clearHiddenUnreadCounts]; } @catch (NSException *e) {}
     [self refreshContactViews];
 }
 
