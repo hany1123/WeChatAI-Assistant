@@ -1,0 +1,630 @@
+#import "WARGPrefix.h"
+
+// ============================================================================
+// WARiskGuard v1.0.0 —— 独立风控伪装插件（不并入自动回复/密友插件）
+// 全部通过 Objective-C runtime 按类名 + 选择器名安装，不依赖固定偏移，
+// 找不到的类/方法只记录日志并跳过，保证不同微信版本都不会崩溃。
+// ============================================================================
+
+static const char *const WARGVersionString = "1.0.0";
+static NSString *const WARGDefaultBundleId = @"com.tencent.xin";
+static NSString *const WARGDefaultDisplayName = @"微信";
+
+// ---- 运行开关（可由 Documents/WARiskGuard/config.json 覆盖）----
+static BOOL gSpoofDeviceXml = YES;
+static BOOL gSpoofBundleId = YES;
+static BOOL gBlockConsistency = YES;
+static BOOL gBlockSecReport = YES;
+static BOOL gFakeProductionSignature = YES;
+static NSString *gFakeBundleId = nil;
+static NSString *gFakeDisplayName = nil;
+
+// ---- hook 统计 ----
+static int gHookAttempted = 0;
+static int gHookInstalled = 0;
+
+// ============================================================================
+// 通用小工具
+// ============================================================================
+
+static NSString *WARGTail(NSString *s, NSUInteger maxLen) {
+    if (!s) return @"(nil)";
+    if (s.length <= maxLen) return s;
+    return [NSString stringWithFormat:@"…(len=%lu)…%@", (unsigned long)s.length,
+            [s substringFromIndex:s.length - maxLen]];
+}
+
+static NSString *WARGTailObject(id obj, NSUInteger maxLen) {
+    if (!obj) return @"(nil)";
+    NSString *s = nil;
+    if ([obj isKindOfClass:[NSString class]]) {
+        s = (NSString *)obj;
+    } else if ([obj isKindOfClass:[NSData class]]) {
+        s = [[NSString alloc] initWithData:(NSData *)obj encoding:NSUTF8StringEncoding];
+    }
+    if (!s) s = [obj description];
+    return WARGTail(s, maxLen);
+}
+
+static BOOL WARGBoolValue(NSDictionary *d, NSString *key, BOOL def) {
+    id v = d[key];
+    if ([v isKindOfClass:[NSNumber class]]) return [(NSNumber *)v boolValue];
+    return def;
+}
+
+static NSString *WARGStringValue(NSDictionary *d, NSString *key, NSString *def) {
+    id v = d[key];
+    if ([v isKindOfClass:[NSString class]] && [(NSString *)v length] > 0) return (NSString *)v;
+    return def;
+}
+
+// ============================================================================
+// 配置加载：Documents/WARiskGuard/config.json（首次启动自动生成默认配置）
+// ============================================================================
+
+static void WARGLoadConfig(void) {
+    gFakeBundleId = WARGDefaultBundleId;
+    gFakeDisplayName = WARGDefaultDisplayName;
+    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/WARiskGuard"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *path = [dir stringByAppendingPathComponent:@"config.json"];
+    NSDictionary *defaults = @{
+        @"spoofDeviceXml": @YES,
+        @"spoofBundleId": @YES,
+        @"blockConsistency": @YES,
+        @"blockSecReport": @YES,
+        @"fakeProductionSignature": @YES,
+        @"fakeBundleId": WARGDefaultBundleId,
+        @"fakeDisplayName": WARGDefaultDisplayName,
+    };
+    NSMutableDictionary *cfg = [defaults mutableCopy];
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (data.length) {
+        NSError *err = nil;
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:&err];
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            [cfg addEntriesFromDictionary:(NSDictionary *)obj];
+        } else {
+            WARGDiagLog(@"config.json 解析失败(%@)，使用默认配置", err.localizedDescription ?: @"格式错误");
+        }
+    } else {
+        NSData *out = [NSJSONSerialization dataWithJSONObject:defaults
+                                                       options:NSJSONWritingPrettyPrinted
+                                                         error:nil];
+        if (out) [out writeToFile:path atomically:YES];
+        WARGDiagLog(@"已生成默认配置: %@", path);
+    }
+    gSpoofDeviceXml = WARGBoolValue(cfg, @"spoofDeviceXml", YES);
+    gSpoofBundleId = WARGBoolValue(cfg, @"spoofBundleId", YES);
+    gBlockConsistency = WARGBoolValue(cfg, @"blockConsistency", YES);
+    gBlockSecReport = WARGBoolValue(cfg, @"blockSecReport", YES);
+    gFakeProductionSignature = WARGBoolValue(cfg, @"fakeProductionSignature", YES);
+    gFakeBundleId = WARGStringValue(cfg, @"fakeBundleId", WARGDefaultBundleId);
+    gFakeDisplayName = WARGStringValue(cfg, @"fakeDisplayName", WARGDefaultDisplayName);
+    WARGDiagLog(@"配置: spoofDeviceXml=%d spoofBundleId=%d blockConsistency=%d blockSecReport=%d fakeProductionSignature=%d fakeBundleId=%@ fakeDisplayName=%@",
+                gSpoofDeviceXml, gSpoofBundleId, gBlockConsistency, gBlockSecReport,
+                gFakeProductionSignature, gFakeBundleId, gFakeDisplayName);
+}
+
+// ============================================================================
+// 崩溃取证：未捕获异常 / 致命信号写入 diag.txt
+// ============================================================================
+
+static int gCrashFD = -1;
+
+static void WARGSigHandler(int sig, siginfo_t *info, void *uctx) {
+    (void)uctx;
+    char buf[160];
+    int n = snprintf(buf, sizeof(buf), "\n!!! 致命信号 %d addr=%p\n", sig, info ? info->si_addr : NULL);
+    if (n > 0 && gCrashFD >= 0) {
+        ssize_t r = write(gCrashFD, buf, (size_t)n);
+        (void)r;
+    }
+    void *frames[24];
+    int nf = backtrace(frames, 24);
+    for (int i = 0; i < nf; i++) {
+        char line[256];
+        Dl_info di;
+        int m = 0;
+        if (dladdr(frames[i], &di) && di.dli_fname) {
+            const char *base = strrchr(di.dli_fname, '/');
+            base = base ? base + 1 : di.dli_fname;
+            unsigned long off = (unsigned long)((char *)frames[i] - (char *)di.dli_fbase);
+            m = snprintf(line, sizeof(line), "  #%d %s+0x%lx\n", i, base, off);
+        } else {
+            m = snprintf(line, sizeof(line), "  #%d %p\n", i, frames[i]);
+        }
+        if (m > 0 && gCrashFD >= 0) {
+            ssize_t r = write(gCrashFD, line, (size_t)m);
+            (void)r;
+        }
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void WARGExceptionHandler(NSException *e) {
+    NSString *msg = [NSString stringWithFormat:@"\n!!! 未捕获异常: %@ | %@\n%@\n",
+                     e.name, e.reason, [[e callStackSymbols] componentsJoinedByString:@"\n"]];
+    NSData *d = [msg dataUsingEncoding:NSUTF8StringEncoding];
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:WARGDiagFilePath()];
+    if (fh) {
+        [fh seekToEndOfFile];
+        [fh writeData:(d.length > 6000 ? [d subdataWithRange:NSMakeRange(0, 6000)] : d)];
+        [fh closeFile];
+    }
+}
+
+static void WARGInstallCrashLogger(void) {
+    NSSetUncaughtExceptionHandler(&WARGExceptionHandler);
+    gCrashFD = open([WARGDiagFilePath() fileSystemRepresentation], O_WRONLY | O_APPEND | O_CREAT, 0644);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = WARGSigHandler;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigemptyset(&sa.sa_mask);
+    const int sigs[] = {SIGSEGV, SIGABRT, SIGBUS, SIGILL, SIGTRAP};
+    for (int i = 0; i < 5; i++) sigaction(sigs[i], &sa, NULL);
+}
+
+// ============================================================================
+// hook 安装工具
+// ============================================================================
+
+static BOOL WARGInstallOne(BOOL isClass, Class cls, SEL sel, IMP repl, IMP *origOut) {
+    if (!cls || !sel || !repl) return NO;
+    Method m = isClass ? class_getClassMethod(cls, sel) : class_getInstanceMethod(cls, sel);
+    if (!m) return NO;
+    IMP orig = method_getImplementation(m);
+    if (orig == repl) return YES;
+    if (origOut) *origOut = orig;
+    method_setImplementation(m, repl);
+    WARGDiagLog(@"已安装 hook: %c[%@ %@]", isClass ? '+' : '-', NSStringFromClass(cls), NSStringFromSelector(sel));
+    return YES;
+}
+
+// 优先按 preferClass 指定的方法类型（类方法/实例方法）查找，找不到再试另一种，兼容不同版本
+static BOOL WARGInstall(BOOL preferClass, Class cls, SEL sel, IMP repl, IMP *origOut) {
+    gHookAttempted++;
+    if (WARGInstallOne(preferClass, cls, sel, repl, origOut)) {
+        gHookInstalled++;
+        return YES;
+    }
+    if (WARGInstallOne(!preferClass, cls, sel, repl, origOut)) {
+        gHookInstalled++;
+        return YES;
+    }
+    WARGDiagLog(@"未找到方法 %@ %@（类 %@），跳过",
+                preferClass ? @"+" : @"-", NSStringFromSelector(sel), NSStringFromClass(cls));
+    return NO;
+}
+
+// ============================================================================
+// 常数返回 hook
+// ============================================================================
+
+static BOOL WARGReturnNO(id self, SEL _cmd) { return NO; }
+static BOOL WARGReturnYES(id self, SEL _cmd) { return YES; }
+static BOOL WARGReturnNOWithArg(id self, SEL _cmd, id arg) { return NO; }
+static id WARGReturnEmptyArray(id self, SEL _cmd) { return @[]; }
+static id WARGReturnEmptyArray2(id self, SEL _cmd, id a, long long b) { return @[]; }
+
+// ============================================================================
+// 字符串拼接构造敏感类名/选择器名（避免字面量出现在二进制里）
+// ============================================================================
+
+static NSString *WARGJoin(NSArray<NSString *> *parts) {
+    return [parts componentsJoinedByString:@""];
+}
+
+static NSString *WARGJailClassString(void) {
+    return WARGJoin(@[@"Jail", @"Break", @"Helper"]);
+}
+
+// ============================================================================
+// 1) 越狱检测类：一律返回 NO / 空
+// ============================================================================
+
+static void WARGInstallJailHooks(void) {
+    NSString *clsName = WARGJailClassString();
+    Class cls = NSClassFromString(clsName);
+    if (!cls) {
+        WARGDiagLog(@"未找到类 %@，越狱检测 hook 跳过", clsName);
+        return;
+    }
+    SEL selBroken = NSSelectorFromString(WARGJoin(@[@"Jail", @"Broken"]));
+    SEL selIsJb = NSSelectorFromString(WARGJoin(@[@"Is", @"Jail", @"Break"]));
+    SEL selHasPlugin = NSSelectorFromString(WARGJoin(@[@"HasInstall", @"Jail", @"break", @"Plugin:"]));
+    WARGInstall(YES, cls, selBroken, (IMP)WARGReturnNO, NULL);
+    WARGInstall(NO, cls, selIsJb, (IMP)WARGReturnNO, NULL);
+    WARGInstall(NO, cls, selHasPlugin, (IMP)WARGReturnNOWithArg, NULL);
+}
+
+// ============================================================================
+// 2) SecModuleManager：清理环境/注入模块上报
+// ============================================================================
+
+static IMP gOrigGetSecInfo = NULL;
+
+static id WARGGetSecInfo(id self, SEL _cmd, id scene) {
+    id raw = gOrigGetSecInfo ? ((id (*)(id, SEL, id))gOrigGetSecInfo)(self, _cmd, scene) : nil;
+    if (![raw isKindOfClass:[NSString class]] || [(NSString *)raw length] == 0) return raw;
+    NSString *s = (NSString *)raw;
+    NSError *err = nil;
+    id obj = [NSJSONSerialization JSONObjectWithData:[s dataUsingEncoding:NSUTF8StringEncoding]
+                                             options:0 error:&err];
+    if (![obj isKindOfClass:[NSDictionary class]]) {
+        WARGDiagLog(@"SecInfo 非 JSON，原样返回: %@", WARGTail(s, 500));
+        return raw;
+    }
+    NSMutableDictionary *d = [(NSDictionary *)obj mutableCopy];
+    for (NSString *k in @[@"jbModInPath", @"spModInPrc"]) {
+        id v = d[k];
+        if (!v) continue;
+        NSMutableDictionary *sub = [v isKindOfClass:[NSDictionary class]]
+            ? [(NSDictionary *)v mutableCopy] : [NSMutableDictionary dictionary];
+        sub[@"count"] = @0;
+        sub[@"mod"] = @[];
+        d[k] = sub;
+    }
+    NSData *out = [NSJSONSerialization dataWithJSONObject:d options:0 error:&err];
+    if (!out) {
+        WARGDiagLog(@"SecInfo 重新序列化失败: %@", err.localizedDescription);
+        return raw;
+    }
+    NSString *clean = [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding];
+    clean = [clean stringByReplacingOccurrencesOfString:@"\\/" withString:@"/"];
+    clean = [clean stringByReplacingOccurrencesOfString:@"\n" withString:@""];
+    clean = [clean stringByReplacingOccurrencesOfString:@"\r" withString:@""];
+    WARGDiagLog(@"SecInfo 净化: 原=%@", WARGTail(s, 600));
+    WARGDiagLog(@"SecInfo 净化: 后=%@", WARGTail(clean, 600));
+    return clean;
+}
+
+static void WARGInstallSecInfoHooks(void) {
+    Class cls = NSClassFromString(@"SecModuleManager");
+    if (!cls) {
+        WARGDiagLog(@"未找到类 SecModuleManager，跳过");
+        return;
+    }
+    WARGInstall(YES, cls, NSSelectorFromString(@"getSecInfo:"), (IMP)WARGGetSecInfo, &gOrigGetSecInfo);
+    SEL selJbMods = NSSelectorFromString(WARGJoin(@[@"get", @"Jail", @"break", @"SuspiciousModules"]));
+    WARGInstall(YES, cls, selJbMods, (IMP)WARGReturnEmptyArray, NULL);
+    WARGInstall(YES, cls, NSSelectorFromString(@"getSuspiciousProcessModules"), (IMP)WARGReturnEmptyArray, NULL);
+    WARGInstall(YES, cls, NSSelectorFromString(@"getSuspiciousProcessModulesByDyld"), (IMP)WARGReturnEmptyArray, NULL);
+    WARGInstall(YES, cls, NSSelectorFromString(@"getSupiciousModulesBySyscallWithProtection:maxCount:"),
+                (IMP)WARGReturnEmptyArray2, NULL);
+}
+
+// ============================================================================
+// 3) SecDataReportUtil：拦截安全上报，并记录原本要上报的完整内容
+// ============================================================================
+
+static IMP gOrigDoReportInfo = NULL;
+
+static void WARGDoReportInfo(id self, SEL _cmd, id reportData, id eventName) {
+    if (gBlockSecReport) {
+        WARGDiagLog(@"拦截安全上报 doReportInfo: event=%@ data=%@",
+                    WARGTailObject(eventName, 200), WARGTailObject(reportData, 1400));
+        return;
+    }
+    WARGDiagLog(@"放行安全上报 doReportInfo: event=%@ data=%@",
+                WARGTailObject(eventName, 200), WARGTailObject(reportData, 800));
+    if (gOrigDoReportInfo) {
+        ((void (*)(id, SEL, id, id))gOrigDoReportInfo)(self, _cmd, reportData, eventName);
+    }
+}
+
+static void WARGInstallSecReportHooks(void) {
+    Class cls = NSClassFromString(@"SecDataReportUtil");
+    if (!cls) {
+        WARGDiagLog(@"未找到类 SecDataReportUtil，跳过");
+        return;
+    }
+    WARGInstall(YES, cls, NSSelectorFromString(@"checkVpnConnect"), (IMP)WARGReturnNO, NULL);
+    WARGInstall(YES, cls, NSSelectorFromString(@"checkVoipCalling"), (IMP)WARGReturnNO, NULL);
+    WARGInstall(YES, cls, NSSelectorFromString(@"checkScreenRecording"), (IMP)WARGReturnNO, NULL);
+    WARGInstall(NO, cls, NSSelectorFromString(@"doReportInfo:eventName:"), (IMP)WARGDoReportInfo, &gOrigDoReportInfo);
+}
+
+// ============================================================================
+// 4) ClientCheckMgr：服务端下发的三项检查
+//    - ClientCheckConsistency（文件 MD5 校验）：直接拦截，仅记录请求内容
+//    - ClientCheckHook（已加载镜像列表）：放行，但过滤掉注入镜像与可疑路径
+//    - ClientCheckGetAppList（进程列表）：放行，但去重 + 过滤可疑进程
+// ============================================================================
+
+static IMP gOrigCheckConsistency = NULL;
+static IMP gOrigCheckHook = NULL;
+static IMP gOrigReportAppList = NULL;
+static IMP gOrigGetImageList = NULL;
+static IMP gOrigRunningProcesses = NULL;
+
+static NSString *WARGSelfImagePath(void) {
+    static NSString *p = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Dl_info di;
+        if (dladdr((const void *)&WARGDoReportInfo, &di) && di.dli_fname) {
+            p = [NSString stringWithUTF8String:di.dli_fname];
+        }
+        if (!p) p = @"";
+    });
+    return p;
+}
+
+static NSArray<NSString *> *WARGSuspiciousKeywords(void) {
+    return @[@"tweak", @"substrate", @"cydia", @"dopamine", @"ellekit", @"frida",
+             @"libhooker", @"hooker", @"inject", @"riskgard", @"wechatai", @"/var/jb/"];
+}
+
+static BOOL WARGIsSuspiciousImagePath(NSString *p) {
+    if (!p.length) return NO;
+    NSString *low = p.lowercaseString;
+    static NSString *selfName = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *sp = WARGSelfImagePath();
+        selfName = sp.lastPathComponent.lowercaseString ?: @"";
+    });
+    if (selfName.length && [low.lastPathComponent isEqualToString:selfName]) return YES;
+    for (NSString *k in WARGSuspiciousKeywords()) {
+        if ([low containsString:k]) return YES;
+    }
+    NSString *own = WARGSelfImagePath();
+    if (own.length && [own isEqualToString:p]) return YES;
+    return NO;
+}
+
+static id WARGGetImageList(id self, SEL _cmd) {
+    id raw = gOrigGetImageList ? ((id (*)(id, SEL))gOrigGetImageList)(self, _cmd) : nil;
+    if (![raw isKindOfClass:[NSArray class]]) return raw;
+    NSArray *arr = (NSArray *)raw;
+    NSMutableArray *keep = [NSMutableArray arrayWithCapacity:arr.count];
+    NSMutableArray *dropped = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (id it in arr) {
+        if (![it isKindOfClass:[NSString class]]) {
+            [keep addObject:it];
+            continue;
+        }
+        NSString *p = (NSString *)it;
+        if ([seen containsObject:p]) continue;
+        [seen addObject:p];
+        if (WARGIsSuspiciousImagePath(p)) {
+            [dropped addObject:p];
+            continue;
+        }
+        [keep addObject:p];
+    }
+    if (dropped.count) {
+        WARGDiagLog(@"镜像列表过滤: 原%lu 保留%lu 移除%lu 例=%@",
+                    (unsigned long)arr.count, (unsigned long)keep.count, (unsigned long)dropped.count,
+                    WARGTail([dropped componentsJoinedByString:@" | "], 700));
+    }
+    return keep;
+}
+
+static id WARGRunningProcesses(id self, SEL _cmd) {
+    id raw = gOrigRunningProcesses ? ((id (*)(id, SEL))gOrigRunningProcesses)(self, _cmd) : nil;
+    if (![raw isKindOfClass:[NSArray class]]) return raw;
+    NSArray *arr = (NSArray *)raw;
+    NSMutableArray *keep = [NSMutableArray arrayWithCapacity:arr.count];
+    NSMutableArray *dropped = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    NSArray *procBad = @[@"frida", @"cydia", @"sileo", @"zebra", @"substrate", @"tweak",
+                         @"dopamine", @"ellekit", @"filza", @"openssh", @"sshd", @"riskgard"];
+    for (id it in arr) {
+        if (![it isKindOfClass:[NSString class]]) {
+            [keep addObject:it];
+            continue;
+        }
+        NSString *name = (NSString *)it;
+        NSString *low = name.lowercaseString;
+        BOOL bad = NO;
+        for (NSString *k in procBad) {
+            if ([low containsString:k]) { bad = YES; break; }
+        }
+        if (bad) {
+            [dropped addObject:name];
+            continue;
+        }
+        if ([seen containsObject:name]) {
+            [dropped addObject:[name stringByAppendingString:@"(重复)"]];
+            continue;
+        }
+        [seen addObject:name];
+        [keep addObject:name];
+    }
+    if (dropped.count) {
+        WARGDiagLog(@"进程列表净化: 原%lu 保留%lu 移除=%@",
+                    (unsigned long)arr.count, (unsigned long)keep.count,
+                    WARGTail([dropped componentsJoinedByString:@","], 400));
+    }
+    return keep;
+}
+
+static void WARGCheckConsistency(id self, SEL _cmd, id content) {
+    if (!gBlockConsistency) {
+        WARGDiagLog(@"放行文件一致性校验: %@", WARGTailObject(content, 800));
+        if (gOrigCheckConsistency) {
+            ((void (*)(id, SEL, id))gOrigCheckConsistency)(self, _cmd, content);
+        }
+        return;
+    }
+    WARGDiagLog(@"拦截文件一致性校验(ClientCheckConsistency): %@", WARGTailObject(content, 1600));
+}
+
+static void WARGCheckHook(id self, SEL _cmd, id content) {
+    WARGDiagLog(@"放行镜像检查(ClientCheckHook，列表已过滤): %@", WARGTailObject(content, 1400));
+    if (gOrigCheckHook) {
+        ((void (*)(id, SEL, id))gOrigCheckHook)(self, _cmd, content);
+    }
+}
+
+static void WARGReportAppList(id self, SEL _cmd, id content) {
+    WARGDiagLog(@"放行进程检查(ClientCheckGetAppList，列表已净化): %@", WARGTailObject(content, 1000));
+    if (gOrigReportAppList) {
+        ((void (*)(id, SEL, id))gOrigReportAppList)(self, _cmd, content);
+    }
+}
+
+static void WARGInstallClientCheckHooks(void) {
+    Class cls = NSClassFromString(@"ClientCheckMgr");
+    if (!cls) {
+        WARGDiagLog(@"未找到类 ClientCheckMgr，跳过");
+        return;
+    }
+    WARGInstall(NO, cls, NSSelectorFromString(@"checkConsistency:"), (IMP)WARGCheckConsistency, &gOrigCheckConsistency);
+    WARGInstall(NO, cls, NSSelectorFromString(@"checkHook:"), (IMP)WARGCheckHook, &gOrigCheckHook);
+    WARGInstall(NO, cls, NSSelectorFromString(@"reportAppList:"), (IMP)WARGReportAppList, &gOrigReportAppList);
+    WARGInstall(NO, cls, NSSelectorFromString(@"getImageList"), (IMP)WARGGetImageList, &gOrigGetImageList);
+    WARGInstall(NO, cls, NSSelectorFromString(@"runningProcesses"), (IMP)WARGRunningProcesses, &gOrigRunningProcesses);
+}
+
+// ============================================================================
+// 5) DeviceInfo：deviceXml 字段伪装
+//    原格式：<softtype><k3>系统版本</k3><k9>机型</k9><k10>CPU</k10><k19>IDFV</k19>
+//    <k20>IDFA</k20><k22>运营商</k22><k33>显示名</k33><k47>网络</k47><k50>越狱标志</k50>
+//    <k51>bundleId</k51><k54>平台</k54><k61>常量</k61></softtype>
+// ============================================================================
+
+static IMP gOrigDeviceXml = NULL;
+
+static NSString *WARGReplaceTag(NSString *xml, NSString *tag, NSString *val) {
+    if (!xml.length || !tag.length || !val) return xml;
+    NSString *open = [NSString stringWithFormat:@"<%@>", tag];
+    NSString *close = [NSString stringWithFormat:@"</%@>", tag];
+    NSRange r1 = [xml rangeOfString:open];
+    if (r1.location == NSNotFound) return xml;
+    NSUInteger from = NSMaxRange(r1);
+    NSRange r2 = [xml rangeOfString:close options:0 range:NSMakeRange(from, xml.length - from)];
+    if (r2.location == NSNotFound) return xml;
+    NSString *rep = [NSString stringWithFormat:@"%@%@%@", open, val, close];
+    return [xml stringByReplacingCharactersInRange:NSMakeRange(r1.location, NSMaxRange(r2) - r1.location)
+                                          withString:rep];
+}
+
+static NSString *WARGDeviceXml(id self, SEL _cmd) {
+    NSString *orig = gOrigDeviceXml ? ((NSString *(*)(id, SEL))gOrigDeviceXml)(self, _cmd) : nil;
+    if (![orig isKindOfClass:[NSString class]] || orig.length == 0) return orig;
+    NSString *out = orig;
+    if (gSpoofDeviceXml) {
+        out = WARGReplaceTag(out, @"k50", @"0");
+        out = WARGReplaceTag(out, @"k51", gFakeBundleId);
+        out = WARGReplaceTag(out, @"k33", gFakeDisplayName);
+    }
+    static NSString *lastLogged = nil;
+    @synchronized (self) {
+        if (![out isEqualToString:lastLogged]) {
+            lastLogged = [out copy];
+            WARGDiagLog(@"deviceXml 原值: %@", WARGTail(orig, 700));
+            WARGDiagLog(@"deviceXml 伪装后: %@", WARGTail(out, 700));
+        }
+    }
+    return out;
+}
+
+static void WARGInstallDeviceHooks(void) {
+    Class cls = NSClassFromString(@"DeviceInfo");
+    if (!cls) {
+        WARGDiagLog(@"未找到类 DeviceInfo，跳过");
+        return;
+    }
+    WARGInstall(YES, cls, NSSelectorFromString(@"deviceXml"), (IMP)WARGDeviceXml, &gOrigDeviceXml);
+    WARGInstall(YES, cls, NSSelectorFromString(@"isInSimulator"), (IMP)WARGReturnNO, NULL);
+}
+
+// ============================================================================
+// 6) CAppUtil：生产签名标记（影响 VOIP token 注册等）
+// ============================================================================
+
+static IMP gOrigProductionSignature = NULL;
+
+static BOOL WARGProductionSignature(id self, SEL _cmd) {
+    if (gFakeProductionSignature) return YES;
+    return gOrigProductionSignature ? ((BOOL (*)(id, SEL))gOrigProductionSignature)(self, _cmd) : NO;
+}
+
+static void WARGInstallAppUtilHooks(void) {
+    Class cls = NSClassFromString(@"CAppUtil");
+    if (!cls) {
+        WARGDiagLog(@"未找到类 CAppUtil，跳过");
+        return;
+    }
+    WARGInstall(YES, cls, NSSelectorFromString(@"isProductionSignature"),
+                (IMP)WARGProductionSignature, &gOrigProductionSignature);
+}
+
+// ============================================================================
+// 7) NSBundle：运行时伪装主包 bundleId / 显示名（仅主包，其他 bundle 原样）
+//    注意：只影响进程内通过 NSBundle 读取到的值，不会修改安装包 Info.plist
+// ============================================================================
+
+static IMP gOrigBundleIdentifier = NULL;
+static IMP gOrigObjectForInfoKey = NULL;
+
+static id WARGBundleIdentifier(id self, SEL _cmd) {
+    if (gSpoofBundleId && self == [NSBundle mainBundle]) return gFakeBundleId;
+    return gOrigBundleIdentifier ? ((id (*)(id, SEL))gOrigBundleIdentifier)(self, _cmd) : nil;
+}
+
+static id WARGObjectForInfoDictionaryKey(id self, SEL _cmd, id key) {
+    if (gSpoofBundleId && self == [NSBundle mainBundle] && [key isKindOfClass:[NSString class]]) {
+        NSString *k = (NSString *)key;
+        if ([k isEqualToString:@"CFBundleIdentifier"]) return gFakeBundleId;
+        if ([k isEqualToString:@"CFBundleDisplayName"]) return gFakeDisplayName;
+    }
+    return gOrigObjectForInfoKey ? ((id (*)(id, SEL, id))gOrigObjectForInfoKey)(self, _cmd, key) : nil;
+}
+
+static void WARGInstallBundleHooks(void) {
+    if (!gSpoofBundleId) {
+        WARGDiagLog(@"spoofBundleId=0，跳过 NSBundle 伪装");
+        return;
+    }
+    NSBundle *main = [NSBundle mainBundle];
+    Class bcls = object_getClass(main);
+    if (!bcls) {
+        WARGDiagLog(@"未获取到主包 NSBundle 类，跳过");
+        return;
+    }
+    WARGDiagLog(@"主包 NSBundle 实际类: %@", NSStringFromClass(bcls));
+    WARGInstall(NO, bcls, @selector(bundleIdentifier), (IMP)WARGBundleIdentifier, &gOrigBundleIdentifier);
+    WARGInstall(NO, bcls, @selector(objectForInfoDictionaryKey:),
+                (IMP)WARGObjectForInfoDictionaryKey, &gOrigObjectForInfoKey);
+}
+
+// ============================================================================
+// 入口
+// ============================================================================
+
+__attribute__((constructor)) static void WARGEntry(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        // 先在未伪装前记录原始宿主信息，便于确认分身包的真实 bundleId 与注入路径
+        NSDictionary *info = [[NSBundle mainBundle] infoDictionary];
+        NSString *hostVer = info[@"CFBundleShortVersionString"] ?: @"?";
+        NSString *hostBuild = info[@"CFBundleVersion"] ?: @"?";
+        NSString *rawBundleId = info[@"CFBundleIdentifier"] ?: @"?";
+        NSString *rawDisplay = info[@"CFBundleDisplayName"] ?: @"?";
+        WARGDiagLog(@"启动 WARiskGuard v%s（宿主微信 %@ build %@）", WARGVersionString, hostVer, hostBuild);
+        WARGDiagLog(@"宿主原始身份: bundleId=%@ displayName=%@", rawBundleId, rawDisplay);
+        WARGDiagLog(@"宿主包路径: %@", [[NSBundle mainBundle] bundlePath]);
+        WARGDiagLog(@"本插件镜像路径: %@", WARGSelfImagePath());
+        WARG_LOG(@"启动，注入微信进程");
+
+        WARGLoadConfig();
+        WARGInstallCrashLogger();
+
+        WARGInstallJailHooks();
+        WARGInstallSecInfoHooks();
+        WARGInstallSecReportHooks();
+        WARGInstallClientCheckHooks();
+        WARGInstallDeviceHooks();
+        WARGInstallAppUtilHooks();
+        WARGInstallBundleHooks();
+
+        WARGDiagLog(@"钩子安装完成: 成功 %d / 尝试 %d", gHookInstalled, gHookAttempted);
+    });
+}

@@ -1,0 +1,6 @@
+Package: com.wxa.riskgard
+Name: WeChat RiskGuard
+Version: 1.0.0
+Architecture: iphoneos-arm64
+Maintainer: WARG
+Description: Independent runtime risk-guard plugin for WeChat. Masks device reporting fields, sanitizes anti-tamper check payloads, blocks security telemetry uploads and writes its own diagnostics log. Separate from the AI assistant plugin.

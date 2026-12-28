@@ -1,0 +1,72 @@
+name: Build WARiskGuard dylib
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'RiskGuard/**'
+      - '.github/workflows/build-riskguard.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        # 公开仓库免费额度；多试几个 macOS 标准 runner 标签，谁先排到谁构建
+        runner: [macos-15-intel, macos-15, macos-14, macos-13]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Theos and ldid
+        run: |
+          set -e
+          if [ "$(uname -m)" = "arm64" ]; then LDID=ldid_macosx_arm64; else LDID=ldid_macosx_x86_64; fi
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/ldid" "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/$LDID"
+          chmod +x "$RUNNER_TEMP/ldid"
+          sudo mv "$RUNNER_TEMP/ldid" /usr/local/bin/ldid
+          ldid -v || true
+          git clone --depth 1 --recursive --shallow-submodules https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          echo "$HOME/theos/bin" >> "$GITHUB_PATH"
+          mkdir -p RiskGuard/out
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode.app/Contents/Developer || true
+
+      - name: Compile
+        run: |
+          set -e
+          export THEOS="$HOME/theos"
+          cd RiskGuard
+          python3 tools/selfcheck.py
+          make clean
+          make FINALPACKAGE=1
+          ls -la .theos/obj
+          cp .theos/obj/WARiskGuard.dylib out/WARiskGuard_raw.dylib
+
+      - name: Finalize and verify
+        run: |
+          set -e
+          cd RiskGuard
+          cp out/WARiskGuard_raw.dylib out/WARiskGuard.dylib
+          install_name_tool -id @rpath/WARiskGuard.dylib out/WARiskGuard.dylib
+          ldid -S out/WARiskGuard.dylib
+          python3 tools/verify_dylib.py out/WARiskGuard.dylib
+          ls -la out/WARiskGuard.dylib
+          shasum -a 256 out/WARiskGuard.dylib
+
+      - name: Upload dylib
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: WARiskGuard-dylib-${{ matrix.runner }}
+          path: RiskGuard/out/WARiskGuard.dylib
+          if-no-files-found: error
+
+      - name: Dump base64 fallback
+        run: |
+          echo "=== WARG_BASE64_BEGIN ==="
+          base64 -i RiskGuard/out/WARiskGuard.dylib | fold -w 76
+          echo "=== WARG_BASE64_END ==="

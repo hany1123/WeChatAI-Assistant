@@ -1,0 +1,62 @@
+import struct, sys, hashlib
+
+BAD_WORDS = [b'jailbreak', b'JailBreak', b'Cydia', b'Substrate', b'MobileSubstrate']
+
+def u16(s):
+    return s.encode('utf-16-le')
+
+REQUIRED = [
+    b'com.tencent.xin', b'Documents/WARiskGuard', b'config.json',
+    b'spoofDeviceXml', b'spoofBundleId', b'blockConsistency', b'blockSecReport',
+    b'fakeProductionSignature', b'fakeBundleId', b'fakeDisplayName',
+    b'CFBundleIdentifier', b'CFBundleDisplayName',
+    b'bundleIdentifier', b'objectForInfoDictionaryKey:',
+    b'ClientCheckMgr', b'checkConsistency:', b'checkHook:', b'reportAppList:',
+    b'getImageList', b'runningProcesses',
+    b'SecModuleManager', b'getSecInfo:', b'getSuspiciousProcessModules',
+    b'getSuspiciousProcessModulesByDyld', b'getSupiciousModulesBySyscallWithProtection:maxCount:',
+    b'SecDataReportUtil', b'doReportInfo:eventName:', b'checkVpnConnect', b'checkVoipCalling', b'checkScreenRecording',
+    b'DeviceInfo', b'deviceXml', b'isInSimulator', b'CAppUtil', b'isProductionSignature',
+    u16('启动 WARiskGuard'), u16('已安装 hook'), u16('拦截文件一致性校验'),
+    u16('镜像列表过滤'), u16('进程列表净化'), u16('SecInfo 净化'),
+    u16('deviceXml 原值'), u16('deviceXml 伪装后'), u16('拦截安全上报'),
+    u16('钩子安装完成'), u16('宿主原始身份'), u16('主包 NSBundle 实际类'),
+    u16('未捕获异常'), u16('致命信号'),
+]
+
+def main(path):
+    d = open(path, 'rb').read()
+    magic, cputype = struct.unpack_from('<Ii', d, 0)
+    assert magic == 0xfeedfacf, 'not 64-bit Mach-O'
+    assert cputype == 0x100000c, 'not arm64'
+    off = 32
+    ncmds = struct.unpack_from('<I', d, 16)[0]
+    id_name = None
+    deps = []
+    has_sig = False
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from('<II', d, off)
+        if cmd == 0x1d:
+            has_sig = True
+        if cmd in (0xd, 0x18, 0x80000018, 0x8000001b):
+            nameoff = struct.unpack_from('<I', d, off + 8)[0]
+            end = d.find(b'\0', off + nameoff)
+            s = d[off + nameoff:end].decode('utf-8', 'replace')
+            if cmd == 0xd:
+                id_name = s
+            else:
+                deps.append(s)
+        off += cmdsize
+    assert has_sig, 'LC_CODE_SIGNATURE missing'
+    assert id_name == '@rpath/WARiskGuard.dylib', 'install name unexpected: %r' % id_name
+    assert not any('CydiaSubstrate' in x or 'Substrate' in x for x in deps), 'substrate dependency found'
+    for w in BAD_WORDS:
+        assert w not in d, 'forbidden word found: %r' % w
+    for r in REQUIRED:
+        assert r in d, 'required target missing: %r' % r
+    print('Mach-O arm64 OK | install_name=%s | deps=%d | size=%d | sha256=%s' %
+          (id_name, len(deps), len(d), hashlib.sha256(d).hexdigest()))
+    print('verify_dylib: ALL PASS')
+
+if __name__ == '__main__':
+    main(sys.argv[1])

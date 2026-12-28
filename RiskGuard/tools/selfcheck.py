@@ -1,0 +1,56 @@
+import os, re, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SRC = os.path.join(ROOT, 'src')
+files = sorted(f for f in os.listdir(SRC) if f.endswith(('.m', '.h')))
+assert files, 'no source files'
+
+bad = ['jailbreak', 'JailBreak', 'Cydia', 'Substrate', '%hook', 'MSHook', 'HBLog']
+needles = [
+    'WARGDiagLog', 'WARGInstallOne', 'WARGLoadConfig', 'WARGReplaceTag', 'WARGIsSuspiciousImagePath',
+    'config.json', 'com.tencent.xin', 'WARiskGuard/diag.txt',
+    'ClientCheckMgr', 'checkConsistency:', 'checkHook:', 'reportAppList:', 'getImageList', 'runningProcesses',
+    'SecModuleManager', 'getSecInfo:', 'getSuspiciousProcessModules', 'getSuspiciousProcessModulesByDyld',
+    'getSupiciousModulesBySyscallWithProtection:maxCount:',
+    'SecDataReportUtil', 'doReportInfo:eventName:', 'checkVpnConnect', 'checkVoipCalling', 'checkScreenRecording',
+    'DeviceInfo', 'deviceXml', 'isInSimulator', 'CAppUtil', 'isProductionSignature',
+    'bundleIdentifier', 'objectForInfoDictionaryKey:', 'CFBundleIdentifier', 'CFBundleDisplayName',
+    'spoofDeviceXml', 'spoofBundleId', 'blockConsistency', 'blockSecReport', 'fakeProductionSignature',
+    'fakeBundleId', 'fakeDisplayName', 'k50', 'k51', 'k33',
+    '启动 WARiskGuard', '已安装 hook', '拦截文件一致性校验', '镜像列表过滤', '进程列表净化',
+    'SecInfo 净化', 'deviceXml 原值', 'deviceXml 伪装后', '拦截安全上报', '钩子安装完成',
+    '宿主原始身份', '主包 NSBundle 实际类', '未捕获异常', '致命信号',
+    'method_setImplementation', 'constructor', 'dispatch_once',
+]
+
+all_text = ''
+problems = []
+for f in files:
+    p = os.path.join(SRC, f)
+    s = open(p, 'r', encoding='utf-8').read()
+    all_text += s + '\n'
+    for w in bad:
+        if w in s:
+            problems.append('%s: forbidden %s' % (f, w))
+    for ch, op, cl in [('{}', '{', '}'), ('()', '(', ')'), ('[]', '[', ']')]:
+        clean = re.sub(r'//[^\n]*|/\*[\s\S]*?\*/|@?"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', '', s)
+        if clean.count(op) != clean.count(cl):
+            problems.append('%s: unbalanced %s (%d vs %d)' % (f, ch, clean.count(op), clean.count(cl)))
+    for imp in re.findall(r'#import\s+"([^"]+)"', s):
+        if not os.path.exists(os.path.join(SRC, imp)):
+            problems.append('%s: missing import %s' % (f, imp))
+
+for n in needles:
+    if n not in all_text:
+        problems.append('missing target: %s' % n)
+
+mk = open(os.path.join(ROOT, 'Makefile'), encoding='utf-8').read()
+assert 'WARiskGuard_FILES = $(wildcard src/*.m)' in mk, 'Makefile must compile pure .m only'
+assert '@rpath/WARiskGuard.dylib' in mk, 'Makefile install name missing'
+
+if problems:
+    print('SELFCHECK FAILED:')
+    for p in problems:
+        print('  -', p)
+    sys.exit(1)
+print('selfcheck: %d files, %d targets, ALL PASS' % (len(files), len(needles)))
