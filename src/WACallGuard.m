@@ -301,6 +301,79 @@ static BOOL WACallPendingAlive(NSString *key, long long token) {
     }
 }
 
+#pragma mark - 已投递通知巡检/清理（含 APNs 远程推送横幅）
+
+static BOOL WACallTextLikeCall(NSString *text) {
+    if (!text.length) return NO;
+    NSString *lower = text.lowercaseString;
+    NSArray<NSString *> *kws = @[@"通话", @"来电", @"未接", @"邀请", @"视频", @"语音", @"电话", @"voip", @"call", @"video", @"invite"];
+    for (NSString *kw in kws) {
+        if ([text rangeOfString:kw].location != NSNotFound ||
+            [lower rangeOfString:kw].location != NSNotFound) return YES;
+    }
+    return NO;
+}
+
+// 巡检系统已投递通知（含 APNs 远程 alert 推送与本地通知），记录来源 trigger 并移除通话类通知
+static void WACallInspectDeliveredNotifications(NSString *sid, NSString *stage) {
+    Class cc = NSClassFromString(@"UNUserNotificationCenter");
+    if (!cc) return;
+    SEL curSel = NSSelectorFromString(@"currentNotificationCenter");
+    if (![cc respondsToSelector:curSel]) return;
+    id center = nil;
+    @try { center = ((id (*)(id, SEL))objc_msgSend)((id)cc, curSel); } @catch (NSException *e) { center = nil; }
+    if (!center) return;
+    SEL getSel = NSSelectorFromString(@"getDeliveredNotificationsWithCompletionHandler:");
+    SEL remSel = NSSelectorFromString(@"removeDeliveredNotificationsWithIdentifiers:");
+    if (![center respondsToSelector:getSel]) return;
+    NSString *name = sid.length ? [WAFriendVault displayNameForSession:sid] : nil;
+    void (^handler)(id) = ^(id notifs) {
+        @try {
+            NSArray *arr = [notifs isKindOfClass:[NSArray class]] ? (NSArray *)notifs : @[];
+            NSMutableArray *toRemove = [NSMutableArray array];
+            WADiagLog(@"密友·已投递通知巡检[%@]: 共 %lu 条", stage, (unsigned long)arr.count);
+            for (id n in arr) {
+                id req = WACallKV(n, @"request");
+                id content = WACallKV(req, @"content");
+                id ident = WACallKV(req, @"identifier");
+                id trigger = WACallKV(req, @"trigger");
+                NSString *title = WACallStringVal(WACallKV(content, @"title"));
+                NSString *subtitle = WACallStringVal(WACallKV(content, @"subtitle"));
+                NSString *body = WACallStringVal(WACallKV(content, @"body"));
+                NSString *text = [NSString stringWithFormat:@"%@ %@ %@", title ?: @"", subtitle ?: @"", body ?: @""];
+                BOOL hit = WACallTextLikeCall(text);
+                if (!hit && sid.length && [text rangeOfString:sid].location != NSNotFound) hit = YES;
+                if (!hit && name.length >= 2 && [text rangeOfString:name].location != NSNotFound) hit = YES;
+                NSString *identStr = WACallStringVal(ident);
+                WADiagLog(@"密友·已投递通知[%@]: ident=%@ title=%@ subtitle=%@ body=%@ trigger=%@ 命中=%@",
+                          stage, identStr ?: @"", title ?: @"", subtitle ?: @"", body ?: @"",
+                          trigger ? NSStringFromClass([trigger class]) : @"nil", hit ? @"是" : @"否");
+                if (hit && identStr.length) [toRemove addObject:identStr];
+            }
+            if (toRemove.count && [center respondsToSelector:remSel]) {
+                ((void (*)(id, SEL, id))objc_msgSend)(center, remSel, toRemove);
+                WADiagLog(@"密友·已移除通话类已投递通知 %lu 条[%@]", (unsigned long)toRemove.count, stage);
+            }
+        } @catch (NSException *e) {
+            WADiagLog(@"密友·已投递通知巡检异常: %@", e.reason);
+        }
+    };
+    ((void (*)(id, SEL, id))objc_msgSend)(center, getSel, handler);
+}
+
+static void WACallScheduleNotificationCleanup(NSString *sid) {
+    if (!sid.length) return;
+    if (!WAConfig.shared.vaultEnabled || !WAConfig.shared.vaultCallHangupEnabled) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        @try { WACallInspectDeliveredNotifications(sid, @"0.4s"); } @catch (NSException *e) {}
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        @try {
+            if (WACallRecentlyHandledHiddenCall()) WACallInspectDeliveredNotifications(sid, @"2.0s");
+        } @catch (NSException *e) {}
+    });
+}
+
 #pragma mark - 自动回复
 
 static void WACallSendHangupReply(NSString *sid, NSString *text) {
@@ -415,6 +488,7 @@ static BOOL WACallRejectDirect(NSString *sid, uint64_t rid, uint64_t rkey, id in
 static void WACallRejectThenReply(NSString *sid, uint64_t rid, uint64_t rkey, id info,
                                   BOOL isIlink, BOOL isVideo, id monoMsg, NSString *source) {
     if (WACallRejectDirect(sid, rid, rkey, info, isIlink, isVideo)) {
+        WACallScheduleNotificationCleanup(sid);
         WACallScheduleReply(sid);
         return;
     }
@@ -538,6 +612,7 @@ static void WACallHandleHiddenIncoming(NSString *sid, uint64_t rid, uint64_t rke
     if (WACallRejectDirect(sid, rid, rkey, info, isIlink, isVideo)) {
         WACallPendingRemove(key);
         WACallScheduleReply(sid);
+        WACallScheduleNotificationCleanup(sid);
         return;
     }
     // 立即拒绝未成功（例如房间尚未就绪）：按设置延时再重试一次，仍失败则走界面挂断兜底
@@ -982,6 +1057,43 @@ static BOOL WACallPushKitHandleContentIMP(id self, SEL _cmd, id content, id push
         return ((BOOL (*)(id, SEL, id, id, id, id))gWACallOrigPushKitHandleContent)(self, _cmd, content, pushInfo, type, completion);
     }
     return NO;
+}
+
+// 前台通知展示回调：记录通知来源（trigger 类名区分远程推送/本地）与文案，密友来电窗口期拦截通话类前台横幅
+static IMP gWACallOrigWillPresentNotif = NULL;
+
+static void WACallWillPresentNotifIMP(id self, SEL _cmd, id center, id notif, id completion) {
+    BOOL suppressed = NO;
+    @try {
+        id req = WACallKV(notif, @"request");
+        id content = WACallKV(req, @"content");
+        id ident = WACallKV(req, @"identifier");
+        id trigger = WACallKV(req, @"trigger");
+        NSString *title = WACallStringVal(WACallKV(content, @"title"));
+        NSString *subtitle = WACallStringVal(WACallKV(content, @"subtitle"));
+        NSString *body = WACallStringVal(WACallKV(content, @"body"));
+        BOOL recent = WACallRecentlyHandledHiddenCall();
+        WADiagLog(@"密友·前台通知[%@]: ident=%@ title=%@ subtitle=%@ body=%@ trigger=%@",
+                  recent ? @"近期密友来电" : @"普通", WACallStringVal(ident) ?: @"",
+                  title ?: @"", subtitle ?: @"", body ?: @"",
+                  trigger ? NSStringFromClass([trigger class]) : @"nil");
+        if (recent && WAConfig.shared.vaultEnabled && WAConfig.shared.vaultCallHangupEnabled) {
+            NSString *text = [NSString stringWithFormat:@"%@ %@ %@", title ?: @"", subtitle ?: @"", body ?: @""];
+            if (WACallTextLikeCall(text)) {
+                WADiagLog(@"密友·已拦截前台通话通知: ident=%@", WACallStringVal(ident) ?: @"");
+                if (completion) {
+                    void (^cb)(NSUInteger) = completion;
+                    cb(0); // UNNotificationPresentationOptionNone
+                }
+                suppressed = YES;
+            }
+        }
+    } @catch (NSException *e) {
+        WADiagLog(@"密友·前台通知处理异常: %@", e.reason);
+    }
+    if (!suppressed && gWACallOrigWillPresentNotif) {
+        ((void (*)(id, SEL, id, id, id))gWACallOrigWillPresentNotif)(self, _cmd, center, notif, completion);
+    }
 }
 
 #pragma mark - install
@@ -1440,6 +1552,34 @@ static BOOL WACallPushKitHandleContentIMP(id self, SEL _cmd, id content, id push
         }
     } else {
         WADiagLog(@"密友·未找到 MMLocalNotificationMgr（来电本地推送拦截不可用）");
+    }
+
+    // 前台通知展示回调：记录通知来源（trigger 类名区分远程/本地）并拦截前台通话横幅
+    {
+        id appObj = nil;
+        @try {
+            Class appCls = objc_getClass("UIApplication");
+            if (appCls) appObj = ((id (*)(id, SEL))objc_msgSend)((id)appCls, sel_registerName("sharedApplication"));
+        } @catch (NSException *e) { appObj = nil; }
+        id del = nil;
+        @try {
+            if (appObj) del = ((id (*)(id, SEL))objc_msgSend)(appObj, sel_registerName("delegate"));
+        } @catch (NSException *e) { del = nil; }
+        if (del) {
+            Class dcls = object_getClass(del);
+            SEL wsel = sel_registerName("userNotificationCenter:willPresentNotification:withCompletionHandler:");
+            Method wm = class_getInstanceMethod(dcls, wsel);
+            if (wm) {
+                IMP worig = method_getImplementation(wm);
+                if (worig && worig != (IMP)WACallWillPresentNotifIMP) {
+                    gWACallOrigWillPresentNotif = worig;
+                    method_setImplementation(wm, (IMP)WACallWillPresentNotifIMP);
+                    WADiagLog(@"密友·已 hook 前台通知展示回调 delegate=%@", NSStringFromClass(dcls));
+                }
+            } else {
+                WADiagLog(@"密友·未找到 前台通知展示回调 delegate=%@", NSStringFromClass(dcls));
+            }
+        }
     }
 
     if (any) {

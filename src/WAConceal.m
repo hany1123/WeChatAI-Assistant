@@ -502,6 +502,9 @@ static void WAInstallSearchTextHook(const char *clsName, const char *selName) {
                 WADiagLog(@"密友·通话类通知按密友来电策略处理(近期有密友来电被静默拒绝)");
                 matched = YES;
             }
+        } else if (WACallRecentlyHandledHiddenCall()) {
+            WADiagLog(@"密友·通知未匹配(近期有密友来电): ident=%@ title=%@ subtitle=%@ body=%@",
+                      ident ?: @"", title ?: @"", subtitle ?: @"", body ?: @"");
         }
         if (!matched) return request;
     }
