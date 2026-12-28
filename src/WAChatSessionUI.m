@@ -345,22 +345,36 @@
     self.customList = c.customPersonas ?: @[];
 }
 
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
+// 人物性格预设的 id 统一以 t_ 开头，其余为聊天场景类预设
+- (NSArray<WAPersona *> *)presetsWithTrait:(BOOL)trait {
+    NSMutableArray<WAPersona *> *out = [NSMutableArray array];
+    for (WAPersona *p in self.presets) {
+        BOOL isTrait = [p.pid hasPrefix:@"t_"];
+        if (isTrait == trait) [out addObject:p];
+    }
+    return out;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (section == 0) return @"默认";
-    return section == 1 ? @"内置回复人设（仅当前聊天独立生效）" : @"自定义人设";
+    if (section == 1) return @"内置回复人设（仅当前聊天独立生效）";
+    if (section == 2) return @"人物性格（仅当前聊天独立生效）";
+    return @"自定义人设";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"跟随全局人设时，在「设置 → 人设」切换全局人设会同步影响当前聊天；选择下方人设后当前聊天独立使用，不影响其他会话。";
-    if (section == 2 && self.customList.count == 0) return @"暂无自定义人设，可到「设置 → 人设」新增。";
+    if (section == 3 && self.customList.count == 0) return @"暂无自定义人设，可到「设置 → 人设」新增。";
     return nil;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
-    return section == 1 ? (NSInteger)self.presets.count : (NSInteger)self.customList.count;
+    if (section == 1) return (NSInteger)[self presetsWithTrait:NO].count;
+    if (section == 2) return (NSInteger)[self presetsWithTrait:YES].count;
+    return (NSInteger)self.customList.count;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -376,7 +390,10 @@
         subtitle = [NSString stringWithFormat:@"当前全局人设：%@", g.name ?: @"自然好友"];
         selected = ([c sessionPersonaId:self.session] == nil);
     } else {
-        WAPersona *p = indexPath.section == 1 ? self.presets[(NSUInteger)indexPath.row] : self.customList[(NSUInteger)indexPath.row];
+        WAPersona *p = nil;
+        if (indexPath.section == 1) p = [self presetsWithTrait:NO][(NSUInteger)indexPath.row];
+        else if (indexPath.section == 2) p = [self presetsWithTrait:YES][(NSUInteger)indexPath.row];
+        else p = self.customList[(NSUInteger)indexPath.row];
         title = p.name;
         subtitle = p.summary ?: @"";
         selected = [[c sessionPersonaId:self.session] isEqualToString:p.pid];
@@ -408,7 +425,10 @@
     if (indexPath.section == 0) {
         [c setSessionPersonaId:nil forSession:self.session];
     } else {
-        WAPersona *p = indexPath.section == 1 ? self.presets[(NSUInteger)indexPath.row] : self.customList[(NSUInteger)indexPath.row];
+        WAPersona *p = nil;
+        if (indexPath.section == 1) p = [self presetsWithTrait:NO][(NSUInteger)indexPath.row];
+        else if (indexPath.section == 2) p = [self presetsWithTrait:YES][(NSUInteger)indexPath.row];
+        else p = self.customList[(NSUInteger)indexPath.row];
         [c setSessionPersonaId:p.pid forSession:self.session];
     }
     [self reloadPersonas];

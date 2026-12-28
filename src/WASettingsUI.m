@@ -767,24 +767,42 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 }
 
 - (NSArray<WAPersona *> *)presets { return WAConfig.shared.presets; }
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
+
+// 人物性格预设的 id 统一以 t_ 开头，其余为聊天场景类预设
+- (NSArray<WAPersona *> *)presetsWithTrait:(BOOL)trait {
+    NSMutableArray<WAPersona *> *out = [NSMutableArray array];
+    for (WAPersona *p in self.presets) {
+        BOOL isTrait = [p.pid hasPrefix:@"t_"];
+        if (isTrait == trait) [out addObject:p];
+    }
+    return out;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 3; }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return section == 0 ? @"内置回复人设 · 为不同聊天场景准备" : @"自定义人设";
+    if (section == 0) return @"内置回复人设 · 为不同聊天场景准备";
+    if (section == 1) return @"人物性格 · 换一种性格回消息";
+    return @"自定义人设";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"选中后立刻生效。配合「记忆与拟人 → 模仿我的说话风格」，AI 会用更接近你本人的口吻说话。";
+    if (section == 1) return @"人物性格决定说话的语气和反应方式，可在「当前聊天人设」里为单个会话单独指定。";
     return @"自定义人设可左滑删除。";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section == 0) return (NSInteger)self.presets.count;
+    if (section == 0) return (NSInteger)[self presetsWithTrait:NO].count;
+    if (section == 1) return (NSInteger)[self presetsWithTrait:YES].count;
     return (NSInteger)self.customList.count;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    WAPersona *p = indexPath.section == 0 ? self.presets[(NSUInteger)indexPath.row] : self.customList[(NSUInteger)indexPath.row];
+    WAPersona *p = nil;
+    if (indexPath.section == 0) p = [self presetsWithTrait:NO][(NSUInteger)indexPath.row];
+    else if (indexPath.section == 1) p = [self presetsWithTrait:YES][(NSUInteger)indexPath.row];
+    else p = self.customList[(NSUInteger)indexPath.row];
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
     cell.backgroundColor = [UIColor secondarySystemGroupedBackgroundColor];
     if (@available(iOS 14.0, *)) {
@@ -810,7 +828,10 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    WAPersona *p = indexPath.section == 0 ? self.presets[(NSUInteger)indexPath.row] : self.customList[(NSUInteger)indexPath.row];
+    WAPersona *p = nil;
+    if (indexPath.section == 0) p = [self presetsWithTrait:NO][(NSUInteger)indexPath.row];
+    else if (indexPath.section == 1) p = [self presetsWithTrait:YES][(NSUInteger)indexPath.row];
+    else p = self.customList[(NSUInteger)indexPath.row];
     WAConfig *c = WAConfig.shared;
     c.currentPersonaId = p.pid;
     c.globalPersonaPrompt = p.prompt;
@@ -823,7 +844,7 @@ static void WAOpenSettingsIMP(id self, SEL _cmd) {
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
-    return indexPath.section == 1;
+    return indexPath.section == 2;
 }
 
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)editingStyle forRowAtIndexPath:(NSIndexPath *)indexPath {
