@@ -418,7 +418,7 @@ static NSString * const kWADefaultSummaryPrompt =
             for (NSString *sid in [pm copy]) {
                 NSString *pid = pm[sid];
                 if ([self isTraitId:pid]) {
-                    if (!tm[sid].length) tm[sid] = pid;
+                    if (![tm[sid] isKindOfClass:[NSString class]] || ![(NSString *)tm[sid] length]) tm[sid] = pid;
                     [pm removeObjectForKey:sid];
                     changed = YES;
                 }
