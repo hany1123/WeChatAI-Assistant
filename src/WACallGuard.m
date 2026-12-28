@@ -723,7 +723,8 @@ static void WACallMonoLocalNotifIMP(id self, SEL _cmd, id msg, BOOL repeat) {
 
 // -[VoipUIManager openAudioWindowWithContext:] / -openVideoWindowWithContext: / -openWindowWithContext:
 // context 含 contact/msgWrap/monoMsg/isCaller/from/startInApp/completion
-static void WACallOpenWindowIMP(id self, SEL _cmd, id ctx) {
+// 返回 YES 表示已接管（密友来电被立即静默拒绝，不调用宿主原实现，来电窗口不显示）
+static BOOL WACallHandleOpenWindow(id self, SEL _cmd, id ctx) {
     @try {
         const char *selName = sel_getName(_cmd);
         BOOL videoBySel = (selName && strstr(selName, "Video") != NULL);
@@ -753,26 +754,68 @@ static void WACallOpenWindowIMP(id self, SEL _cmd, id ctx) {
         BOOL hidden = WACallIsHiddenSid(sid);
         WAConfig *cfg = WAConfig.shared;
         NSString *winName = genericWindow ? @"openWindow" : (videoBySel ? @"openVideoWindow" : @"openAudioWindow");
-        WADiagLog(@"密友·来电窗口[%@]: 来自=%@ 类型=%@ 密友=%@ caller=%@ 自动挂断=%@ roomID=%llu key=%llu",
+        WADiagLog(@"密友·来电窗口[%@]: 来自=%@ 类型=%@ 密友=%@ caller=%@(%@) 自动挂断=%@ roomID=%llu key=%llu",
                   winName, sid.length ? sid : @"未知", video ? @"视频" : @"语音",
                   hidden ? @"是" : @"否", isCaller ? @"是" : @"否",
+                  isCallerV ? NSStringFromClass([isCallerV class]) : @"nil",
                   cfg.vaultCallHangupEnabled ? @"开" : @"关", rid, rkey);
-        // 只处理呼入（isCaller 明确为 NO）；呼出或无法判断时放行
-        if (isCallerV != nil && !isCaller && hidden && cfg.vaultCallHangupEnabled) {
+        // 只处理呼入：isCaller 明确为真才是本人呼出；isCaller 缺失时带 monoMsg/msgWrap 也视为呼入
+        BOOL incoming = (isCallerV != nil) ? !isCaller : (mono != nil || wrap != nil);
+        if (incoming && hidden && cfg.vaultCallHangupEnabled) {
             WADiagLog(@"密友·来电窗口命中密友: %@ (%@) 立即静默拒绝 类型=%@ roomID=%llu",
                       sid ?: @"未知", winName, video ? @"视频" : @"语音", rid);
             WACallHandleHiddenIncoming(sid, rid, rkey, ctx, mono ?: wrap, video, ilink, winName);
-            return; // 不调用原实现，来电窗口不显示
+            return YES; // 不调用原实现，来电窗口不显示
         }
     } @catch (NSException *e) {
         WADiagLog(@"密友·来电窗口处理异常: %@", e.reason);
     }
+    return NO;
+}
+
+static void WACallOpenWindowIMP(id self, SEL _cmd, id ctx) {
+    if (WACallHandleOpenWindow(self, _cmd, ctx)) return;
     const char *selName = sel_getName(_cmd);
     IMP orig = NULL;
     if (selName && strstr(selName, "openWindowWithContext")) orig = gWACallOrigOpenWindow;
     else if (selName && strstr(selName, "Video")) orig = gWACallOrigOpenVideo;
     else orig = gWACallOrigOpenAudio;
     if (orig) ((void (*)(id, SEL, id))orig)(self, _cmd, ctx);
+}
+
+// -[VoipUIManager openWindowWithContext:] 返回 BOOL（enc=B24@0:8@16），必须按 BOOL 签名转发
+static BOOL WACallOpenWindowBoolIMP(id self, SEL _cmd, id ctx) {
+    if (WACallHandleOpenWindow(self, _cmd, ctx)) return NO;
+    if (gWACallOrigOpenWindow) {
+        return ((BOOL (*)(id, SEL, id))gWACallOrigOpenWindow)(self, _cmd, ctx);
+    }
+    return NO;
+}
+
+// 观测定位于 CallKit 来电界面/通话卡片（只记日志并转发，不改变行为）
+static IMP gWACallOrigCheckCallerView = NULL;
+static IMP gWACallOrigOpenCallerView = NULL;
+static IMP gWACallOrigDisplayViopCard = NULL;
+
+static void WACallCheckCallerViewIMP(id self, SEL _cmd) {
+    WADiagLog(@"密友·通话界面方法[checkAndOpenVoipCallerViewByCallKit]");
+    if (gWACallOrigCheckCallerView) ((void (*)(id, SEL))gWACallOrigCheckCallerView)(self, _cmd);
+}
+
+static void WACallOpenCallerViewIMP(id self, SEL _cmd, id contact) {
+    NSString *sid = nil;
+    if (contact) {
+        if (WACallLooksLikeSid(WACallStringVal(contact))) sid = WACallStringVal(contact);
+        else sid = WACallResolveSid(contact, nil);
+    }
+    WADiagLog(@"密友·通话界面方法[openVoipCallerViewByCallKitWithContact]: 来自=%@ 密友=%@",
+              sid.length ? sid : @"未知", WACallIsHiddenSid(sid) ? @"是" : @"否");
+    if (gWACallOrigOpenCallerView) ((void (*)(id, SEL, id))gWACallOrigOpenCallerView)(self, _cmd, contact);
+}
+
+static void WACallDisplayViopCardIMP(id self, SEL _cmd) {
+    WADiagLog(@"密友·通话界面方法[displayViopCard]");
+    if (gWACallOrigDisplayViopCard) ((void (*)(id, SEL))gWACallOrigDisplayViopCard)(self, _cmd);
 }
 
 #pragma mark - PushKit / CallKit / 本地推送 hooks
@@ -925,17 +968,20 @@ static void WACallPushRegistryIMP(id self, SEL _cmd, id registry, id payload, id
 }
 
 // +[VoIPPushKitNotifyService handleVoIPPushInfoContent:VoIPPushInfo:type:completion:]：只记录诊断参数
-static void WACallPushKitHandleContentIMP(id self, SEL _cmd, id content, id pushInfo, int type, id completion) {
+// enc=B48@0:8@16@24@32@?40 → 返回 BOOL，type 为对象参数，原样转发
+static BOOL WACallPushKitHandleContentIMP(id self, SEL _cmd, id content, id pushInfo, id type, id completion) {
     @try {
         NSString *sid = nil; uint64_t rid = 0, rkey = 0; BOOL video = NO, ilink = NO;
         WACallExtract(pushInfo, nil, 0, 0, &sid, &rid, &rkey, &video, &ilink);
-        WADiagLog(@"密友·来电参数[PushKit内容]: type=%d 来自=%@ 密友=%@ 类型=%@ roomID=%llu infoClass=%@",
-                  type, sid.length ? sid : @"未知", WACallIsHiddenSid(sid) ? @"是" : @"否",
+        WADiagLog(@"密友·来电参数[PushKit内容]: type=%@ 来自=%@ 密友=%@ 类型=%@ roomID=%llu infoClass=%@",
+                  WACallStringVal(type) ?: (type ? [type description] : @"-"),
+                  sid.length ? sid : @"未知", WACallIsHiddenSid(sid) ? @"是" : @"否",
                   video ? @"视频" : @"语音", rid, pushInfo ? NSStringFromClass([pushInfo class]) : @"nil");
     } @catch (NSException *e) {}
     if (gWACallOrigPushKitHandleContent) {
-        ((void (*)(id, SEL, id, id, int, id))gWACallOrigPushKitHandleContent)(self, _cmd, content, pushInfo, type, completion);
+        return ((BOOL (*)(id, SEL, id, id, id, id))gWACallOrigPushKitHandleContent)(self, _cmd, content, pushInfo, type, completion);
     }
+    return NO;
 }
 
 #pragma mark - install
@@ -1213,9 +1259,9 @@ static void WACallPushKitHandleContentIMP(id self, SEL _cmd, id content, id push
             if (m) {
                 const char *enc = method_getTypeEncoding(m);
                 IMP orig = method_getImplementation(m);
-                if (enc && enc[0] == 'v' && orig && orig != (IMP)WACallOpenWindowIMP) {
+                if (enc && (enc[0] == 'B' || enc[0] == 'v' || enc[0] == 'c') && orig && orig != (IMP)WACallOpenWindowBoolIMP) {
                     gWACallOrigOpenWindow = orig;
-                    method_setImplementation(m, (IMP)WACallOpenWindowIMP);
+                    method_setImplementation(m, (IMP)WACallOpenWindowBoolIMP);
                     any = YES;
                     WADiagLog(@"密友·已 hook VoipUIManager openWindowWithContext: enc=%s", enc);
                 } else {
@@ -1223,6 +1269,51 @@ static void WACallPushKitHandleContentIMP(id self, SEL _cmd, id content, id push
                 }
             } else {
                 WADiagLog(@"密友·VoipUIManager 无 openWindowWithContext:");
+            }
+        }
+        {
+            SEL sel = sel_registerName("checkAndOpenVoipCallerViewByCallKit");
+            Method m = class_getInstanceMethod(uiWinCls, sel);
+            if (m) {
+                const char *enc = method_getTypeEncoding(m);
+                IMP orig = method_getImplementation(m);
+                if (enc && strcmp(enc, "v16@0:8") == 0 && orig && orig != (IMP)WACallCheckCallerViewIMP) {
+                    gWACallOrigCheckCallerView = orig;
+                    method_setImplementation(m, (IMP)WACallCheckCallerViewIMP);
+                    WADiagLog(@"密友·已 hook VoipUIManager checkAndOpenVoipCallerViewByCallKit enc=%s", enc);
+                } else {
+                    WADiagLog(@"密友·跳过 VoipUIManager checkAndOpenVoipCallerViewByCallKit (enc=%s)", enc ?: "nil");
+                }
+            }
+        }
+        {
+            SEL sel = sel_registerName("openVoipCallerViewByCallKitWithContact:");
+            Method m = class_getInstanceMethod(uiWinCls, sel);
+            if (m) {
+                const char *enc = method_getTypeEncoding(m);
+                IMP orig = method_getImplementation(m);
+                if (enc && enc[0] == 'v' && strcmp(enc, "v24@0:8@16") == 0 && orig && orig != (IMP)WACallOpenCallerViewIMP) {
+                    gWACallOrigOpenCallerView = orig;
+                    method_setImplementation(m, (IMP)WACallOpenCallerViewIMP);
+                    WADiagLog(@"密友·已 hook VoipUIManager openVoipCallerViewByCallKitWithContact: enc=%s", enc);
+                } else {
+                    WADiagLog(@"密友·跳过 VoipUIManager openVoipCallerViewByCallKitWithContact: (enc=%s)", enc ?: "nil");
+                }
+            }
+        }
+        {
+            SEL sel = sel_registerName("displayViopCard");
+            Method m = class_getInstanceMethod(uiWinCls, sel);
+            if (m) {
+                const char *enc = method_getTypeEncoding(m);
+                IMP orig = method_getImplementation(m);
+                if (enc && enc[0] == 'v' && strcmp(enc, "v16@0:8") == 0 && orig && orig != (IMP)WACallDisplayViopCardIMP) {
+                    gWACallOrigDisplayViopCard = orig;
+                    method_setImplementation(m, (IMP)WACallDisplayViopCardIMP);
+                    WADiagLog(@"密友·已 hook VoipUIManager displayViopCard enc=%s", enc);
+                } else {
+                    WADiagLog(@"密友·跳过 VoipUIManager displayViopCard (enc=%s)", enc ?: "nil");
+                }
             }
         }
     } else {
@@ -1254,7 +1345,7 @@ static void WACallPushKitHandleContentIMP(id self, SEL _cmd, id content, id push
             if (m) {
                 const char *enc = method_getTypeEncoding(m);
                 IMP orig = method_getImplementation(m);
-                if (enc && enc[0] == 'v' && orig && orig != (IMP)WACallPushKitHandleContentIMP) {
+                if (enc && (enc[0] == 'B' || enc[0] == 'v' || enc[0] == 'c') && orig && orig != (IMP)WACallPushKitHandleContentIMP) {
                     gWACallOrigPushKitHandleContent = orig;
                     method_setImplementation(m, (IMP)WACallPushKitHandleContentIMP);
                     any = YES;

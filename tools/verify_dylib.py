@@ -151,6 +151,10 @@ REQUIRED = [
     '密友·静默拒绝失败'.encode('utf-16-le'),
     '密友·已拦截通话推送通知'.encode('utf-16-le'), '密友·已拦截通话通知(CallKit)'.encode('utf-16-le'),
     '密友·已拦截通话本地推送'.encode('utf-16-le'), '密友·通知未匹配(疑似通话通知)'.encode('utf-16-le'),
+    b'checkAndOpenVoipCallerViewByCallKit', b'openVoipCallerViewByCallKitWithContact:', b'displayViopCard',
+    '密友·通话界面方法[checkAndOpenVoipCallerViewByCallKit]'.encode('utf-16-le'),
+    '密友·通话界面方法[openVoipCallerViewByCallKitWithContact]'.encode('utf-16-le'),
+    '密友·通话界面方法[displayViopCard]'.encode('utf-16-le'),
 ]
 
 def main(path):
