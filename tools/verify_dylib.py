@@ -35,6 +35,8 @@ REQUIRED = [
     '人物性格 · 可与上方人设同时生效'.encode('utf-16-le'), '人物性格（可与上方人设同时生效）'.encode('utf-16-le'),
     '不使用人物性格'.encode('utf-16-le'), '当前人物性格：'.encode('utf-16-le'),
     '当前聊天人物性格切换'.encode('utf-16-le'), '人物性格切换'.encode('utf-16-le'),
+    '文件传输助手测试: 跳过自发副本'.encode('utf-16-le'), '禁止原样复述对方的话'.encode('utf-16-le'),
+    b'fileHelperCaptured',
     '文件传输助手测试'.encode('utf-16-le'), '记忆已更新'.encode('utf-16-le'), '风格学习完成'.encode('utf-16-le'),
     '图片触发: 已附带图片给模型'.encode('utf-16-le'), '图片编码: '.encode('utf-16-le'), '捕获我发送的'.encode('utf-16-le'),
     '视频触发: 已附带视频给模型'.encode('utf-16-le'), '视频编码: '.encode('utf-16-le'),

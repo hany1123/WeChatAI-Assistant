@@ -233,14 +233,28 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     NSArray<WAMessage *> *hist = [WAHistory.shared recentMessagesForSession:session limit:limit];
     NSMutableArray *arr = [NSMutableArray array];
     BOOL isGroup = [session containsString:@"@chatroom"];
+    BOOL isFileHelper = [[session lowercaseString] isEqualToString:@"filehelper"];
     for (WAMessage *m in hist) {
         NSString *text = m.text.length ? m.text : @"";
+        // 文件传输助手测试里，用户自己打的字是“发给对方的测试内容”，不是 AI 的回复：
+        // 历史里全由本人账号发出，必须把 AI 的回复（isAI）和用户测试内容区分开，
+        // 否则模型会看到一串自问自答、把自己说过的测试词当口癖照抄。
+        BOOL selfAsUser = isFileHelper && m.isSelf && !m.isAI;
         if ([text isEqualToString:@"[图片]"]) {
-            text = m.isSelf ? @"[我发了一张图片]" : @"[对方发来一张图片]";
+            text = (m.isSelf && !selfAsUser) ? @"[我发了一张图片]" : @"[对方发来一张图片]";
         } else if ([text isEqualToString:@"[视频]"]) {
-            text = m.isSelf ? @"[我发了一段视频]" : @"[对方发来一段视频]";
+            text = (m.isSelf && !selfAsUser) ? @"[我发了一段视频]" : @"[对方发来一段视频]";
         }
-        if (m.isSelf) {
+        if (selfAsUser) {
+            // 旧版本历史里，同一条测试消息的“对方副本”和“自发副本”会同时存在：去重只留对方副本
+            BOOL dup = NO;
+            for (WAMessage *o in hist) {
+                if (o == m || o.isSelf) continue;
+                if ([o.text isEqualToString:m.text] && fabs(o.timestamp - m.timestamp) < 15.0) { dup = YES; break; }
+            }
+            if (dup) continue;
+        }
+        if (m.isSelf && !selfAsUser) {
             // 折叠重复的旧回复：历史上自己说过完全相同的句子只保留最新一条，避免模型复读
             for (NSInteger i = (NSInteger)arr.count - 1; i >= 0; i--) {
                 NSDictionary *d = arr[(NSUInteger)i];
@@ -252,7 +266,7 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
             }
             [arr addObject:@{@"role": @"assistant", @"content": text}];
         } else {
-            NSString *label = isGroup && m.senderName.length ?
+            NSString *label = (!selfAsUser && isGroup && m.senderName.length) ?
                 [NSString stringWithFormat:@"%@: %@", m.senderName, text] : text;
             [arr addObject:@{@"role": @"user", @"content": label}];
         }
@@ -450,9 +464,11 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     if (cfg.styleMimicEnabled) {
         NSArray<WAMessage *> *recent = [WAHistory.shared recentMessagesForSession:session limit:10];
         NSMutableArray<NSString *> *recentAi = [NSMutableArray array];
+        BOOL isFileHelper = [[session lowercaseString] isEqualToString:@"filehelper"];
         for (NSInteger i = (NSInteger)recent.count - 1; i >= 0 && recentAi.count < 3; i--) {
             WAMessage *m = recent[(NSUInteger)i];
             if (!m.isSelf) continue;
+            if (isFileHelper && !m.isAI) continue; // 测试消息不是 AI 说过的话
             NSString *t = [m.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
             if (t.length < 2 || [t hasPrefix:@"["] || [recentAi containsObject:t]) continue;
             [recentAi addObject:t];
@@ -471,6 +487,7 @@ static NSString *WAMimeTypeForImagePath(NSString *path) {
     [extra appendString:@"\n- 少用完整书面句，能省就省：嗯、啊？、行、哈哈、真的假的、咋了、我去、服了，比长句更像人。"];
     [extra appendString:@"\n- 对方发图/视频时，先结合前面聊天想清楚他为什么发（回应你之前的话、证明、分享、求助、吐槽…），直接接那个意图，不要描述画面。"];
     [extra appendString:@"\n- 绝对不要复读自己之前说过的话或句式；每一轮都要针对对方最新一句给出新的说法。"];
+    [extra appendString:@"\n- 禁止原样复述对方的话：不要把对方刚发的词或句子重复一遍当作回答（例如对方说“测试”你只回“测试”是错的），要给出有实际内容的新回应。"];
     return extra;
 }
 

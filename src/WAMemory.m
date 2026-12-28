@@ -7,6 +7,11 @@ static NSString *WAMemoryDirPath(void) {
     return [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/WeChatAI/memory"];
 }
 
+// 文件传输助手只是测试会话：里面的“用户发言”其实是测试输入，不能当风格样本/记忆来源，也不注入历史画像
+static BOOL WAIsFileHelperSession(NSString *session) {
+    return [session isKindOfClass:[NSString class]] && [[session lowercaseString] isEqualToString:@"filehelper"];
+}
+
 @interface WAMemory ()
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSMutableDictionary *> *entries;
 @property (nonatomic, strong) NSMutableSet<NSString *> *updating;
@@ -58,12 +63,14 @@ static NSString *WAMemoryDirPath(void) {
 }
 
 - (NSString *)memoryForSession:(NSString *)session {
+    if (WAIsFileHelperSession(session)) return @"";
     NSString *s = nil;
     @synchronized (self.entries) { s = [self entryForSession:session create:NO][@"memory"]; }
     return [s isKindOfClass:[NSString class]] ? s : @"";
 }
 
 - (NSString *)styleForSession:(NSString *)session {
+    if (WAIsFileHelperSession(session)) return @"";
     NSString *s = nil;
     @synchronized (self.entries) { s = [self entryForSession:session create:NO][@"style"]; }
     return [s isKindOfClass:[NSString class]] ? s : @"";
@@ -98,6 +105,7 @@ static NSString *WAMemoryDirPath(void) {
 }
 
 - (NSArray<NSString *> *)mySamplesForSession:(NSString *)session limit:(NSInteger)limit {
+    if (WAIsFileHelperSession(session)) return @[];
     NSArray<WAMessage *> *hist = [WAHistory.shared recentMessagesForSession:session limit:400];
     NSMutableArray<NSString *> *out = [NSMutableArray array];
     NSMutableSet<NSString *> *seen = [NSMutableSet set];
@@ -132,7 +140,7 @@ static NSString *WAMemoryDirPath(void) {
 }
 
 - (void)updateMemoryForSession:(NSString *)session force:(BOOL)force completion:(void (^)(NSString *))completion {
-    if (!session.length || !WAConfig.shared.memoryEnabled) {
+    if (!session.length || !WAConfig.shared.memoryEnabled || WAIsFileHelperSession(session)) {
         if (completion) completion(nil);
         return;
     }
@@ -179,7 +187,7 @@ static NSString *WAMemoryDirPath(void) {
 }
 
 - (void)learnStyleForSession:(NSString *)session completion:(void (^)(NSString *, NSInteger))completion {
-    if (!session.length) {
+    if (!session.length || WAIsFileHelperSession(session)) {
         if (completion) completion(nil, 0);
         return;
     }

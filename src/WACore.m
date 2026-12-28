@@ -279,6 +279,7 @@ NSString *WAFindCurrentChatSession(void) {
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *handledMsgKeys;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *lastSummaryAt;
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *recentOutgoing;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDate *> *fileHelperCaptured;
 @end
 
 @implementation WACore
@@ -297,6 +298,7 @@ NSString *WAFindCurrentChatSession(void) {
         _handledMsgKeys = [NSMutableDictionary dictionary];
         _lastSummaryAt = [NSMutableDictionary dictionary];
         _recentOutgoing = [NSMutableArray array];
+        _fileHelperCaptured = [NSMutableDictionary dictionary];
     }
     return self;
 }
@@ -499,6 +501,23 @@ NSString *WAFindCurrentChatSession(void) {
         }
     }
     if (m.isSelf || m.isAI) {
+        // 文件传输助手测试：用户自己发的文本会先被 FormTextMsg 钩子当作“对方消息”收下，
+        // 宿主随后还会回调一次真实的自发消息；跳过后者的自发副本，避免历史里同一句话
+        // 同时出现 user / assistant 两份，模型会误当成自己说过的话而照抄。
+        if (m.isSelf && type == 1 && [[session lowercaseString] isEqualToString:@"filehelper"]) {
+            BOOL captured = NO;
+            @synchronized (self.fileHelperCaptured) {
+                NSDate *at = self.fileHelperCaptured[m.text];
+                if (at && -[at timeIntervalSinceNow] < 12) {
+                    captured = YES;
+                    [self.fileHelperCaptured removeObjectForKey:m.text];
+                }
+            }
+            if (captured) {
+                WADiagLog(@"文件传输助手测试: 跳过自发副本 %@", m.text);
+                return;
+            }
+        }
         [WAHistory.shared appendMessage:m];
         return;
     }
@@ -510,6 +529,15 @@ NSString *WAFindCurrentChatSession(void) {
     if (!text.length) return;
     WAConfig *cfg = WAConfig.shared;
     if (!cfg.enabled) { WADiagLog(@"文件传输助手测试跳过: 插件未启用"); return; }
+    @synchronized (self.fileHelperCaptured) {
+        NSDate *now = [NSDate date];
+        self.fileHelperCaptured[text] = now;
+        if (self.fileHelperCaptured.count > 40) {
+            for (NSString *k in [self.fileHelperCaptured copy]) {
+                if (-[self.fileHelperCaptured[k] timeIntervalSinceNow] > 60) [self.fileHelperCaptured removeObjectForKey:k];
+            }
+        }
+    }
     WAMessage *m = [[WAMessage alloc] init];
     m.session = @"filehelper";
     m.senderId = @"filehelper";
@@ -661,10 +689,13 @@ NSString *WAFindCurrentChatSession(void) {
                 [self sendReplyBubbles:finalText toSession:session];
             });
             // 长期记忆每 3 轮更新一次（内部节流）；风格画像缺失时自动学习
-            [[WAMemory shared] updateMemoryForSession:session force:NO completion:nil];
-            if (cfg.styleMimicEnabled && ![[WAMemory shared] styleForSession:session].length) {
-                NSArray<NSString *> *samples = [[WAMemory shared] mySamplesForSession:session limit:60];
-                if (samples.count >= 10) [[WAMemory shared] learnStyleForSession:session completion:nil];
+            // 文件传输助手是测试会话，学习记忆/风格只会把测试输入当口癖，跳过
+            if (![[session lowercaseString] isEqualToString:@"filehelper"]) {
+                [[WAMemory shared] updateMemoryForSession:session force:NO completion:nil];
+                if (cfg.styleMimicEnabled && ![[WAMemory shared] styleForSession:session].length) {
+                    NSArray<NSString *> *samples = [[WAMemory shared] mySamplesForSession:session limit:60];
+                    if (samples.count >= 10) [[WAMemory shared] learnStyleForSession:session completion:nil];
+                }
             }
         }];
     });
@@ -895,9 +926,9 @@ static BOOL WARegisterInPluginCenter(void) {
     SEL regSel = @selector(registerControllerWithTitle:version:controller:);
     if (mgr && [mgr respondsToSelector:regSel]) {
         ((void (*)(id, SEL, NSString *, NSString *, NSString *))objc_msgSend)
-            (mgr, regSel, @"WeChat AI 助手", @"1.11.14", @"WASettingsViewController");
-        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.11.14");
-        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.11.14");
+            (mgr, regSel, @"WeChat AI 助手", @"1.11.15", @"WASettingsViewController");
+        WADiagLog(@"已注册到插件收纳页: WeChat AI 助手 1.11.15");
+        WA_LOG(@"已注册到插件收纳页: WeChat AI 助手 1.11.15");
         return YES;
     }
     WADiagLog(@"插件收纳管理类未就绪，待重试");
@@ -918,7 +949,7 @@ __attribute__((constructor)) static void WAEntry(void) {
         NSDictionary *hostInfo = [[NSBundle mainBundle] infoDictionary];
         NSString *hostVer = hostInfo[@"CFBundleShortVersionString"] ?: @"?";
         NSString *hostBuild = hostInfo[@"CFBundleVersion"] ?: @"?";
-        WADiagLog(@"启动 WeChatAI v1.11.14（宿主微信 %@ build %@）", hostVer, hostBuild);
+        WADiagLog(@"启动 WeChatAI v1.11.15（宿主微信 %@ build %@）", hostVer, hostBuild);
         WA_LOG(@"启动，注入微信进程");
         WAInstallCrashLogger();
         WADiagLog(@"崩溃取证已启用: diag=%@", WADiagFilePath());
