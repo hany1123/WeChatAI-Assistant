@@ -6,7 +6,7 @@
 // 找不到的类/方法只记录日志并跳过，保证不同微信版本都不会崩溃。
 // ============================================================================
 
-static const char *const WARGVersionString = "1.0.1";
+static const char *const WARGVersionString = "1.0.2";
 static NSString *const WARGDefaultBundleId = @"com.tencent.xin";
 static NSString *const WARGDefaultDisplayName = @"微信";
 
@@ -171,6 +171,18 @@ static void WARGInstallCrashLogger(void) {
 // hook 安装工具
 // ============================================================================
 
+// 把 IMP 解析成 "镜像名+偏移"，用于判断该方法是否已被第三方补丁先改过
+static NSString *WARGImageOfIMP(IMP imp) {
+    if (!imp) return @"(null)";
+    Dl_info di;
+    if (dladdr((const void *)imp, &di) && di.dli_fname) {
+        NSString *path = [NSString stringWithUTF8String:di.dli_fname];
+        unsigned long off = (unsigned long)((char *)imp - (char *)di.dli_fbase);
+        return [NSString stringWithFormat:@"%@+0x%lx", path.lastPathComponent ?: @"?", off];
+    }
+    return [NSString stringWithFormat:@"%p(未解析)", (void *)imp];
+}
+
 static BOOL WARGInstallOne(BOOL isClass, Class cls, SEL sel, IMP repl, IMP *origOut) {
     if (!cls || !sel || !repl) return NO;
     Method m = isClass ? class_getClassMethod(cls, sel) : class_getInstanceMethod(cls, sel);
@@ -179,7 +191,8 @@ static BOOL WARGInstallOne(BOOL isClass, Class cls, SEL sel, IMP repl, IMP *orig
     if (orig == repl) return YES;
     if (origOut) *origOut = orig;
     method_setImplementation(m, repl);
-    WARGDiagLog(@"已安装 hook: %c[%@ %@]", isClass ? '+' : '-', NSStringFromClass(cls), NSStringFromSelector(sel));
+    WARGDiagLog(@"已安装 hook: %c[%@ %@] 原实现=%@", isClass ? '+' : '-',
+                NSStringFromClass(cls), NSStringFromSelector(sel), WARGImageOfIMP(orig));
     return YES;
 }
 
@@ -246,10 +259,79 @@ static void WARGInstallJailHooks(void) {
 
 static IMP gOrigGetSecInfo = NULL;
 
+// 把字典序列化成与原实现一致风格的 JSON 字符串（转义 \/ → /，去掉换行）
+static NSString *WARGCleanJSONString(id obj) {
+    NSData *out = [NSJSONSerialization dataWithJSONObject:obj options:0 error:nil];
+    if (!out) return nil;
+    NSString *clean = [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding];
+    clean = [clean stringByReplacingOccurrencesOfString:@"\\/" withString:@"/"];
+    clean = [clean stringByReplacingOccurrencesOfString:@"\n" withString:@""];
+    clean = [clean stringByReplacingOccurrencesOfString:@"\r" withString:@""];
+    return clean;
+}
+
+static NSString *WARGCallClassString(Class cls, NSString *selName) {
+    if (!cls) return @"";
+    SEL s = NSSelectorFromString(selName);
+    if (![cls respondsToSelector:s]) return @"";
+    id v = ((id (*)(id, SEL))objc_msgSend)((id)cls, s);
+    if ([v isKindOfClass:[NSString class]]) return (NSString *)v;
+    return v ? [v description] : @"";
+}
+
+// 原实现返回 nil（例如宿主已被第三方补丁改过）时的兜底：自己拼一份"干净"的 SecInfo
+static NSString *WARGFallbackSecInfo(id scene) {
+    @try {
+        Class cls = NSClassFromString(@"SecModuleManager");
+        NSMutableDictionary *d = [NSMutableDictionary dictionary];
+        d[@"deviceName"] = WARGCallClassString(cls, @"getDeviceName");
+        d[@"deviceModelName"] = WARGCallClassString(cls, @"getDeviceModelName");
+        d[@"systemName"] = WARGCallClassString(cls, @"getSystemName");
+        d[@"systemVersion"] = WARGCallClassString(cls, @"getSystemVersion");
+        d[@"jbModInPath"] = @{@"count": @0, @"mod": @[]};
+        d[@"spModInPrc"] = @{@"count": @0, @"mod": @[]};
+        id ext = nil;
+        SEL extSel = NSSelectorFromString(@"getSecExtendInfoWithScene:");
+        if (cls && [cls respondsToSelector:extSel]) {
+            ext = ((id (*)(id, SEL, id))objc_msgSend)((id)cls, extSel, scene ?: @"");
+        }
+        if ([ext isKindOfClass:[NSString class]] || [ext isKindOfClass:[NSDictionary class]] ||
+            [ext isKindOfClass:[NSArray class]]) {
+            d[@"extendInfo"] = ext;
+        } else {
+            d[@"extendInfo"] = @"";
+        }
+        return WARGCleanJSONString(d) ?: @"";
+    } @catch (NSException *e) {
+        WARGDiagLog(@"getSecInfo 兜底构造异常: %@", e.reason);
+        return @"";
+    }
+}
+
 static id WARGGetSecInfo(id self, SEL _cmd, id scene) {
-    id raw = gOrigGetSecInfo ? ((id (*)(id, SEL, id))gOrigGetSecInfo)(self, _cmd, scene) : nil;
-    if (![raw isKindOfClass:[NSString class]] || [(NSString *)raw length] == 0) return raw;
+    IMP origImp = gOrigGetSecInfo;
+    WARGDiagLog(@"进入 getSecInfo hook: scene=%@ 原实现=%@", WARGTailObject(scene, 80), WARGImageOfIMP(origImp));
+    id raw = origImp ? ((id (*)(id, SEL, id))origImp)(self, _cmd, scene) : nil;
+    if (raw == nil) {
+        BOOL hasScene = [scene isKindOfClass:[NSString class]] && [(NSString *)scene length] > 0;
+        if (!hasScene) {
+            WARGDiagLog(@"getSecInfo 原实现返回 nil（空场景）→ 返回空串");
+            return @"";
+        }
+        NSString *fb = WARGFallbackSecInfo(scene);
+        WARGDiagLog(@"getSecInfo 原实现返回 nil → 使用兜底净化结果(len=%lu): %@",
+                    (unsigned long)fb.length, WARGTail(fb, 700));
+        return fb;
+    }
+    if (![raw isKindOfClass:[NSString class]]) {
+        WARGDiagLog(@"getSecInfo 原实现返回非字符串(%@) → 原样返回", NSStringFromClass([raw class]));
+        return raw;
+    }
     NSString *s = (NSString *)raw;
+    if (s.length == 0) {
+        WARGDiagLog(@"getSecInfo 原实现返回空串 → 原样返回");
+        return raw;
+    }
     NSError *err = nil;
     id obj = [NSJSONSerialization JSONObjectWithData:[s dataUsingEncoding:NSUTF8StringEncoding]
                                              options:0 error:&err];
@@ -267,15 +349,11 @@ static id WARGGetSecInfo(id self, SEL _cmd, id scene) {
         sub[@"mod"] = @[];
         d[k] = sub;
     }
-    NSData *out = [NSJSONSerialization dataWithJSONObject:d options:0 error:&err];
-    if (!out) {
+    NSString *clean = WARGCleanJSONString(d);
+    if (!clean) {
         WARGDiagLog(@"SecInfo 重新序列化失败: %@", err.localizedDescription);
         return raw;
     }
-    NSString *clean = [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding];
-    clean = [clean stringByReplacingOccurrencesOfString:@"\\/" withString:@"/"];
-    clean = [clean stringByReplacingOccurrencesOfString:@"\n" withString:@""];
-    clean = [clean stringByReplacingOccurrencesOfString:@"\r" withString:@""];
     WARGDiagLog(@"SecInfo 净化: 原=%@", WARGTail(s, 600));
     WARGDiagLog(@"SecInfo 净化: 后=%@", WARGTail(clean, 600));
     return clean;
@@ -636,6 +714,10 @@ static void WARGRunSelfTest(void) {
             WARGDiagLog(@"自检 getSecInfo 跳过：类或方法不存在");
             return;
         }
+        Method m = class_getClassMethod(sec, sel);
+        IMP cur = m ? method_getImplementation(m) : NULL;
+        WARGDiagLog(@"自检 getSecInfo 当前实现=%@ 本插件=%p 原实现=%p",
+                    WARGImageOfIMP(cur), (void *)WARGGetSecInfo, (void *)gOrigGetSecInfo);
         id r = ((id (*)(id, SEL, id))objc_msgSend)((id)sec, sel, @"warg_selftest");
         WARGDiagLog(@"自检 getSecInfo 返回: %@", WARGTailObject(r, 700));
     } @catch (NSException *e) {

@@ -13,7 +13,7 @@ REQUIRED = [
     b'bundleIdentifier', b'objectForInfoDictionaryKey:',
     b'ClientCheckMgr', b'checkConsistency:', b'checkHook:', b'reportAppList:',
     b'getImageList', b'runningProcesses',
-    b'OnGetNewXmlMsg:Type:MsgWrap:', b'1.0.1',
+    b'OnGetNewXmlMsg:Type:MsgWrap:', b'1.0.2',
     b'SecModuleManager', b'getSecInfo:', b'getSuspiciousProcessModules',
     b'getSuspiciousProcessModulesByDyld', b'getSupiciousModulesBySyscallWithProtection:maxCount:',
     b'SecDataReportUtil', b'onKindaNotify:value:', b'doReportInfo:eventName:', b'checkVpnConnect', b'checkVoipCalling', b'checkScreenRecording',
@@ -24,6 +24,10 @@ REQUIRED = [
     u16('钩子安装完成'), u16('宿主原始身份'), u16('主包 NSBundle 实际类'),
     u16('未捕获异常'), '致命信号'.encode('utf-8'),
     u16('收到安全上报通知'), u16('收到 XML 分发'), u16('自检 getSecInfo'),
+    u16('进入 getSecInfo hook'), u16('原实现='), u16('当前实现='), u16('使用兜底净化结果'),
+    u16('兜底构造异常'), u16('未解析'), u16('getSecInfo 原实现返回'),
+    b'getDeviceName', b'getDeviceModelName', b'getSystemName', b'getSystemVersion',
+    b'getSecExtendInfoWithScene:',
 ]
 
 def main(path):

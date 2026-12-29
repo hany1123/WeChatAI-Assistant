@@ -21,7 +21,8 @@ needles = [
     '启动 WARiskGuard', '已安装 hook', '拦截文件一致性校验', '镜像列表过滤', '进程列表净化',
     'SecInfo 净化', 'deviceXml 原值', 'deviceXml 伪装后', '拦截安全上报', '钩子安装完成',
     '宿主原始身份', '主包 NSBundle 实际类', '未捕获异常', '致命信号',
-    '收到安全上报通知', '收到 XML 分发', '1.0.1',
+    '收到安全上报通知', '收到 XML 分发', '1.0.2',
+    '进入 getSecInfo hook', '原实现=', '当前实现=', '使用兜底净化结果', '兜底构造异常', '未解析', 'WARGFallbackSecInfo', 'WARGImageOfIMP',
     'method_setImplementation', 'constructor', 'dispatch_once',
 ]
 
