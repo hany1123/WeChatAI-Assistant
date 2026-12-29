@@ -6,7 +6,7 @@
 // 找不到的类/方法只记录日志并跳过，保证不同微信版本都不会崩溃。
 // ============================================================================
 
-static const char *const WARGVersionString = "1.0.5";
+static const char *const WARGVersionString = "1.0.6";
 static NSString *const WARGDefaultBundleId = @"com.tencent.xin";
 static NSString *const WARGDefaultDisplayName = @"微信";
 
@@ -16,6 +16,7 @@ static BOOL gSpoofBundleId = YES;
 static BOOL gBlockConsistency = YES;
 static BOOL gBlockSecReport = YES;
 static BOOL gBlockClientCheck = YES;
+static BOOL gBlockGogwcs = YES;
 static BOOL gFakeProductionSignature = YES;
 static BOOL gRearmHooks = YES;
 static NSString *gFakeBundleId = nil;
@@ -76,6 +77,7 @@ static void WARGLoadConfig(void) {
         @"blockConsistency": @YES,
         @"blockSecReport": @YES,
         @"blockClientCheck": @YES,
+        @"blockGogwcs": @YES,
         @"fakeProductionSignature": @YES,
         @"rearmHooks": @YES,
         @"fakeBundleId": WARGDefaultBundleId,
@@ -103,12 +105,13 @@ static void WARGLoadConfig(void) {
     gBlockConsistency = WARGBoolValue(cfg, @"blockConsistency", YES);
     gBlockSecReport = WARGBoolValue(cfg, @"blockSecReport", YES);
     gBlockClientCheck = WARGBoolValue(cfg, @"blockClientCheck", YES);
+    gBlockGogwcs = WARGBoolValue(cfg, @"blockGogwcs", YES);
     gFakeProductionSignature = WARGBoolValue(cfg, @"fakeProductionSignature", YES);
     gRearmHooks = WARGBoolValue(cfg, @"rearmHooks", YES);
     gFakeBundleId = WARGStringValue(cfg, @"fakeBundleId", WARGDefaultBundleId);
     gFakeDisplayName = WARGStringValue(cfg, @"fakeDisplayName", WARGDefaultDisplayName);
-    WARGDiagLog(@"配置: spoofDeviceXml=%d spoofBundleId=%d blockConsistency=%d blockSecReport=%d blockClientCheck=%d fakeProductionSignature=%d rearmHooks=%d fakeBundleId=%@ fakeDisplayName=%@",
-                gSpoofDeviceXml, gSpoofBundleId, gBlockConsistency, gBlockSecReport, gBlockClientCheck,
+    WARGDiagLog(@"配置: spoofDeviceXml=%d spoofBundleId=%d blockConsistency=%d blockSecReport=%d blockClientCheck=%d blockGogwcs=%d fakeProductionSignature=%d rearmHooks=%d fakeBundleId=%@ fakeDisplayName=%@",
+                gSpoofDeviceXml, gSpoofBundleId, gBlockConsistency, gBlockSecReport, gBlockClientCheck, gBlockGogwcs,
                 gFakeProductionSignature, gRearmHooks, gFakeBundleId, gFakeDisplayName);
 }
 
@@ -219,7 +222,7 @@ typedef struct {
 } WARGGHookRec;
 
 
-#define WARG_MAX_HOOKS 48
+#define WARG_MAX_HOOKS 64
 static WARGGHookRec gHookRecs[WARG_MAX_HOOKS];
 static int gHookRecCount = 0;
 
@@ -300,6 +303,8 @@ static BOOL WARGReturnYES(id self, SEL _cmd) { return YES; }
 static BOOL WARGReturnNOWithArg(id self, SEL _cmd, id arg) { return NO; }
 static id WARGReturnEmptyArray(id self, SEL _cmd) { return @[]; }
 static id WARGReturnEmptyArray2(id self, SEL _cmd, id a, long long b) { return @[]; }
+static id WARGReturnEmptyStringArg(id self, SEL _cmd, id arg) { return @""; }
+static void WARGVoidNoOp(id self, SEL _cmd) { (void)self; (void)_cmd; }
 
 // ============================================================================
 // 字符串拼接构造敏感类名/选择器名（避免字面量出现在二进制里）
@@ -317,6 +322,13 @@ static NSString *WARGJailClassString(void) {
 // 1) 越狱检测类：一律返回 NO / 空
 // ============================================================================
 
+// 下发/落盘 IAP 检查路径列表的回调：原实现会把服务端下发的路径写进缓存目录，
+// 这里整段拦掉，仅记录日志（检测入口本身已恒为 NO）
+static void WARGBlockOnPackageListUpdated(id self, SEL _cmd, id arg) {
+    (void)self; (void)_cmd;
+    WARGDiagLog(@"拦截检查路径下发(onPackageListUpdated): %@", WARGTailObject(arg, 300));
+}
+
 static void WARGInstallJailHooks(void) {
     NSString *clsName = WARGJailClassString();
     Class cls = NSClassFromString(clsName);
@@ -330,6 +342,8 @@ static void WARGInstallJailHooks(void) {
     WARGInstall(YES, cls, selBroken, (IMP)WARGReturnNO, NULL);
     WARGInstall(NO, cls, selIsJb, (IMP)WARGReturnNO, NULL);
     WARGInstall(NO, cls, selHasPlugin, (IMP)WARGReturnNOWithArg, NULL);
+    WARGInstall(NO, cls, NSSelectorFromString(@"onPackageListUpdated:"),
+                (IMP)WARGBlockOnPackageListUpdated, NULL);
 }
 
 // ============================================================================
@@ -473,6 +487,18 @@ static void WARGInstallSecInfoHooks(void) {
     WARGInstall(YES, cls, NSSelectorFromString(@"getSuspiciousProcessModulesByDyld"), (IMP)WARGReturnEmptyArray, NULL);
     WARGInstall(YES, cls, NSSelectorFromString(@"getSupiciousModulesBySyscallWithProtection:maxCount:"),
                 (IMP)WARGReturnEmptyArray2, NULL);
+    // 扫描入口与结果缓存 getter 一并归零（对齐市面插件的覆盖面）：
+    // doGetSecInfo 不再执行任何扫描；两个模块数组 getter、路径数组 getter、
+    // 关键字数组 getter 全部返回空数组；扩展信息返回空串
+    WARGInstall(YES, cls, NSSelectorFromString(@"doGetSecInfo"), (IMP)WARGVoidNoOp, NULL);
+    WARGInstall(YES, cls, NSSelectorFromString(WARGJoin(@[@"jail", @"break", @"Modules"])),
+                (IMP)WARGReturnEmptyArray, NULL);
+    WARGInstall(YES, cls, NSSelectorFromString(@"suspiciousModules"), (IMP)WARGReturnEmptyArray, NULL);
+    WARGInstall(YES, cls, NSSelectorFromString(WARGJoin(@[@"jail", @"break", @"Paths"])),
+                (IMP)WARGReturnEmptyArray, NULL);
+    WARGInstall(YES, cls, NSSelectorFromString(@"suspiciousPathKeywords"), (IMP)WARGReturnEmptyArray, NULL);
+    WARGInstall(YES, cls, NSSelectorFromString(@"getSecExtendInfoWithScene:"),
+                (IMP)WARGReturnEmptyStringArg, NULL);
 }
 
 // ============================================================================
@@ -531,6 +557,7 @@ static IMP gOrigCheckHookWithSeq = NULL;
 static IMP gOrigReportFileConsistency = NULL;
 static IMP gOrigAddImage = NULL;
 static IMP gOrigReportAppList = NULL;
+static IMP gOrigRegisterAddImageBack = NULL;
 static IMP gOrigGetImageList = NULL;
 static IMP gOrigRunningProcesses = NULL;
 static IMP gOrigOnGetNewXmlMsg = NULL;
@@ -730,6 +757,19 @@ static void WARGReportAppList(id self, SEL _cmd, id content) {
     }
 }
 
+// 原实现会在认证成功后用 dyld 遍历镜像并逐条 addImage: 缓存，同时注册 dyld 新增镜像回调。
+// 拦截后缓存数组始终为空，即使后续检查绕过了 checkHook:/checkHookWithSeq: 也拿不到注入路径。
+static void WARGRegisterAddImageCallBack(id self, SEL _cmd) {
+    if (gBlockClientCheck) {
+        WARGDiagLog(@"拦截镜像回调注册(registerAddImageCallBack): 不再缓存镜像列表");
+        return;
+    }
+    WARGDiagLog(@"放行镜像回调注册(registerAddImageCallBack)");
+    if (gOrigRegisterAddImageBack) {
+        ((void (*)(id, SEL))gOrigRegisterAddImageBack)(self, _cmd);
+    }
+}
+
 static void WARGInstallClientCheckHooks(void) {
     Class cls = NSClassFromString(@"ClientCheckMgr");
     if (!cls) {
@@ -746,6 +786,8 @@ static void WARGInstallClientCheckHooks(void) {
     WARGInstall(NO, cls, NSSelectorFromString(@"reportAppList:"), (IMP)WARGReportAppList, &gOrigReportAppList);
     WARGInstall(NO, cls, NSSelectorFromString(@"getImageList"), (IMP)WARGGetImageList, &gOrigGetImageList);
     WARGInstall(NO, cls, NSSelectorFromString(@"runningProcesses"), (IMP)WARGRunningProcesses, &gOrigRunningProcesses);
+    WARGInstall(NO, cls, NSSelectorFromString(@"registerAddImageCallBack"),
+                (IMP)WARGRegisterAddImageCallBack, &gOrigRegisterAddImageBack);
 }
 
 // ============================================================================
@@ -862,8 +904,145 @@ static void WARGInstallBundleHooks(void) {
 }
 
 // ============================================================================
-// 启动自检：延迟调用一次（已 hook 的）+[SecModuleManager getSecInfo:]，
-// 验证净化逻辑生效，同时确认环境扫描返回为空；不依赖支付/上报事件触发
+// 8) 支付侧恒等判断：TouchID 可用性的越狱前置条件、IAP 越狱插件购买拦截
+//    两者都只是转调越狱检测类，这里再做一层直接兜底（防未来版本改写实现）
+// ============================================================================
+
+static void WARGInstallPayHooks(void) {
+    Class tid = NSClassFromString(@"WCPayTouchIDAuthHelper");
+    if (tid) {
+        WARGInstall(YES, tid, NSSelectorFromString(WARGJoin(@[@"isDevice", @"Jail", @"Break"])),
+                    (IMP)WARGReturnNO, NULL);
+    } else {
+        WARGDiagLog(@"未找到类 WCPayTouchIDAuthHelper，跳过");
+    }
+    Class iap = NSClassFromString(@"iAPMgr");
+    if (iap) {
+        WARGInstall(NO, iap,
+                    NSSelectorFromString(WARGJoin(@[@"cannotPurchaseDueto", @"Jail", @"break", @"Plugin:"])),
+                    (IMP)WARGReturnNOWithArg, NULL);
+    } else {
+        WARGDiagLog(@"未找到类 iAPMgr，跳过");
+    }
+}
+
+// ============================================================================
+// 9) MMClientCacheManager：GOGWCS 上报链（旧包所有插件都未覆盖的共同盲区）
+//    - reportExtInfo:          服务端 ClientCheckGetExtInfo 下发的环境/蜂窝信息回传
+//    - doSSReport: / doSSReport:isBasic: / doSSReportForPayCheckoutCounter
+//                              登录、注册、支付场景的样本上报（doSSReport: 内部尾调 isBasic 版）
+//    - doDReport               设备维度的周期上报
+//    - onManulLoginOK / onNewRegOK / onKindaNotify:value: 仅透传记日志，便于观察触发点
+//    注意：doSSReport:isBasic: 首参可能是打标常量（如 0x203f0003）而非对象，
+//    日志里只按指针值打印，绝不对它做任何消息发送。
+// ============================================================================
+
+static IMP gOrigGogReportExtInfo = NULL;
+static IMP gOrigGogDoSSReport = NULL;
+static IMP gOrigGogDoSSReportIsBasic = NULL;
+static IMP gOrigGogDoDReport = NULL;
+static IMP gOrigGogSSPayCounter = NULL;
+static IMP gOrigGogOnKindaNotify = NULL;
+static IMP gOrigGogOnManulLoginOK = NULL;
+static IMP gOrigGogOnNewRegOK = NULL;
+
+static void WARGGogReportExtInfo(id self, SEL _cmd, id content) {
+    if (gBlockGogwcs) {
+        WARGDiagLog(@"拦截 GOGWCS 环境信息上报(reportExtInfo): %@", WARGTailObject(content, 1200));
+        return;
+    }
+    WARGDiagLog(@"放行 GOGWCS 环境信息上报(reportExtInfo): %@", WARGTailObject(content, 800));
+    if (gOrigGogReportExtInfo) {
+        ((void (*)(id, SEL, id))gOrigGogReportExtInfo)(self, _cmd, content);
+    }
+}
+
+static void WARGGogDoSSReport(id self, SEL _cmd, uintptr_t arg) {
+    if (gBlockGogwcs) {
+        WARGDiagLog(@"拦截 GOGWCS 样本上报(doSSReport): arg=0x%lx", (unsigned long)arg);
+        return;
+    }
+    WARGDiagLog(@"放行 GOGWCS 样本上报(doSSReport): arg=0x%lx", (unsigned long)arg);
+    if (gOrigGogDoSSReport) {
+        ((void (*)(id, SEL, uintptr_t))gOrigGogDoSSReport)(self, _cmd, arg);
+    }
+}
+
+static void WARGGogDoSSReportIsBasic(id self, SEL _cmd, uintptr_t arg, BOOL isBasic) {
+    if (gBlockGogwcs) {
+        WARGDiagLog(@"拦截 GOGWCS 上报(doSSReport:isBasic:): arg=0x%lx isBasic=%d",
+                    (unsigned long)arg, isBasic);
+        return;
+    }
+    WARGDiagLog(@"放行 GOGWCS 上报(doSSReport:isBasic:): arg=0x%lx isBasic=%d",
+                (unsigned long)arg, isBasic);
+    if (gOrigGogDoSSReportIsBasic) {
+        ((void (*)(id, SEL, uintptr_t, BOOL))gOrigGogDoSSReportIsBasic)(self, _cmd, arg, isBasic);
+    }
+}
+
+static void WARGGogDoDReport(id self, SEL _cmd) {
+    if (gBlockGogwcs) {
+        WARGDiagLog(@"拦截 GOGWCS 设备上报(doDReport)");
+        return;
+    }
+    WARGDiagLog(@"放行 GOGWCS 设备上报(doDReport)");
+    if (gOrigGogDoDReport) {
+        ((void (*)(id, SEL))gOrigGogDoDReport)(self, _cmd);
+    }
+}
+
+static void WARGGogSSPayCounter(id self, SEL _cmd) {
+    if (gBlockGogwcs) {
+        WARGDiagLog(@"拦截 GOGWCS 支付计数上报(doSSReportForPayCheckoutCounter)");
+        return;
+    }
+    WARGDiagLog(@"放行 GOGWCS 支付计数上报(doSSReportForPayCheckoutCounter)");
+    if (gOrigGogSSPayCounter) {
+        ((void (*)(id, SEL))gOrigGogSSPayCounter)(self, _cmd);
+    }
+}
+
+static void WARGGogOnKindaNotify(id self, SEL _cmd, id name, id value) {
+    WARGDiagLog(@"收到 GOGWCS 通知 onKindaNotify: name=%@ value=%@",
+                WARGTailObject(name, 160), WARGTailObject(value, 500));
+    if (gOrigGogOnKindaNotify) {
+        ((void (*)(id, SEL, id, id))gOrigGogOnKindaNotify)(self, _cmd, name, value);
+    }
+}
+
+static void WARGGogOnManulLoginOK(id self, SEL _cmd) {
+    WARGDiagLog(@"GOGWCS 手动登录事件(onManulLoginOK)");
+    if (gOrigGogOnManulLoginOK) {
+        ((void (*)(id, SEL))gOrigGogOnManulLoginOK)(self, _cmd);
+    }
+}
+
+static void WARGGogOnNewRegOK(id self, SEL _cmd) {
+    WARGDiagLog(@"GOGWCS 新注册事件(onNewRegOK)");
+    if (gOrigGogOnNewRegOK) {
+        ((void (*)(id, SEL))gOrigGogOnNewRegOK)(self, _cmd);
+    }
+}
+
+static void WARGInstallGogwcsHooks(void) {
+    Class cls = NSClassFromString(@"MMClientCacheManager");
+    if (!cls) {
+        WARGDiagLog(@"未找到类 MMClientCacheManager，跳过");
+        return;
+    }
+    WARGInstall(NO, cls, NSSelectorFromString(@"reportExtInfo:"), (IMP)WARGGogReportExtInfo, &gOrigGogReportExtInfo);
+    WARGInstall(NO, cls, NSSelectorFromString(@"doSSReport:"), (IMP)WARGGogDoSSReport, &gOrigGogDoSSReport);
+    WARGInstall(NO, cls, NSSelectorFromString(@"doSSReport:isBasic:"), (IMP)WARGGogDoSSReportIsBasic, &gOrigGogDoSSReportIsBasic);
+    WARGInstall(NO, cls, NSSelectorFromString(@"doDReport"), (IMP)WARGGogDoDReport, &gOrigGogDoDReport);
+    WARGInstall(NO, cls, NSSelectorFromString(@"doSSReportForPayCheckoutCounter"), (IMP)WARGGogSSPayCounter, &gOrigGogSSPayCounter);
+    WARGInstall(NO, cls, NSSelectorFromString(@"onKindaNotify:value:"), (IMP)WARGGogOnKindaNotify, &gOrigGogOnKindaNotify);
+    WARGInstall(NO, cls, NSSelectorFromString(@"onManulLoginOK"), (IMP)WARGGogOnManulLoginOK, &gOrigGogOnManulLoginOK);
+    WARGInstall(NO, cls, NSSelectorFromString(@"onNewRegOK"), (IMP)WARGGogOnNewRegOK, &gOrigGogOnNewRegOK);
+}
+
+// ============================================================================
+// 启动自检：延迟调用一次（已 hook 的）+[SecModuleManager getSecInfo:]，// 验证净化逻辑生效，同时确认环境扫描返回为空；不依赖支付/上报事件触发
 // ============================================================================
 
 static void WARGRunSelfTest(void) {
@@ -952,6 +1131,48 @@ static void WARGRunSelfTest(void) {
     } @catch (NSException *e) {
         WARGDiagLog(@"自检 拦截探针异常: %@", e.reason);
     }
+
+    // ④ 环境扫描结果 getter 归零 / 支付侧越狱标志
+    @try {
+        Class sec = NSClassFromString(@"SecModuleManager");
+        if (sec) {
+            SEL s1 = NSSelectorFromString(WARGJoin(@[@"jail", @"break", @"Modules"]));
+            SEL s2 = NSSelectorFromString(@"suspiciousModules");
+            SEL s3 = NSSelectorFromString(WARGJoin(@[@"jail", @"break", @"Paths"]));
+            SEL s4 = NSSelectorFromString(@"suspiciousPathKeywords");
+            NSUInteger c1 = [sec respondsToSelector:s1] ? [((id (*)(id, SEL))objc_msgSend)((id)sec, s1) count] : 0;
+            NSUInteger c2 = [sec respondsToSelector:s2] ? [((id (*)(id, SEL))objc_msgSend)((id)sec, s2) count] : 0;
+            NSUInteger c3 = [sec respondsToSelector:s3] ? [((id (*)(id, SEL))objc_msgSend)((id)sec, s3) count] : 0;
+            NSUInteger c4 = [sec respondsToSelector:s4] ? [((id (*)(id, SEL))objc_msgSend)((id)sec, s4) count] : 0;
+            WARGDiagLog(@"自检 SecModule 空数组探针: mods=%lu/%lu paths=%lu/%lu（期望 0/0/0/0）",
+                        (unsigned long)c1, (unsigned long)c2, (unsigned long)c3, (unsigned long)c4);
+        }
+        Class tid = NSClassFromString(@"WCPayTouchIDAuthHelper");
+        SEL jbSel = NSSelectorFromString(WARGJoin(@[@"isDevice", @"Jail", @"Break"]));
+        if (tid && [tid respondsToSelector:jbSel]) {
+            BOOL jb = ((BOOL (*)(id, SEL))objc_msgSend)((id)tid, jbSel);
+            WARGDiagLog(@"自检 TouchID 越狱标志=%d（期望 0）", jb);
+        }
+    } @catch (NSException *e) {
+        WARGDiagLog(@"自检 SecModule/Pay 探针异常: %@", e.reason);
+    }
+
+    // ⑤ GOGWCS 拦截探针
+    @try {
+        Class gog = NSClassFromString(@"MMClientCacheManager");
+        SEL ssel = NSSelectorFromString(@"doSSReport:isBasic:");
+        Method m = gog ? class_getInstanceMethod(gog, ssel) : NULL;
+        IMP cur = m ? method_getImplementation(m) : NULL;
+        if (gog && cur == (IMP)WARGGogDoSSReportIsBasic) {
+            id inst = ((id (*)(id, SEL))objc_msgSend)((id)gog, NSSelectorFromString(@"alloc"));
+            ((void (*)(id, SEL, uintptr_t, BOOL))objc_msgSend)(inst, ssel, (uintptr_t)0x203f0003UL, YES);
+            WARGDiagLog(@"自检 GOGWCS 拦截探针已执行");
+        } else {
+            WARGDiagLog(@"自检 GOGWCS 跳过：当前实现=%@", WARGImageOfIMP(cur));
+        }
+    } @catch (NSException *e) {
+        WARGDiagLog(@"自检 GOGWCS 探针异常: %@", e.reason);
+    }
 }
 
 // ============================================================================
@@ -983,6 +1204,8 @@ __attribute__((constructor)) static void WARGEntry(void) {
         WARGInstallDeviceHooks();
         WARGInstallAppUtilHooks();
         WARGInstallBundleHooks();
+        WARGInstallPayHooks();
+        WARGInstallGogwcsHooks();
 
         WARGDiagLog(@"钩子安装完成: 成功 %d / 尝试 %d", gHookInstalled, gHookAttempted);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
