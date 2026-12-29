@@ -7,13 +7,13 @@ def u16(s):
 
 REQUIRED = [
     b'com.tencent.xin', b'Documents/WARiskGuard', b'config.json',
-    b'spoofDeviceXml', b'spoofBundleId', b'blockConsistency', b'blockSecReport',
+    b'spoofDeviceXml', b'spoofBundleId', b'blockConsistency', b'blockSecReport', b'blockClientCheck',
     b'fakeProductionSignature', b'fakeBundleId', b'fakeDisplayName',
     b'CFBundleIdentifier', b'CFBundleDisplayName',
     b'bundleIdentifier', b'objectForInfoDictionaryKey:',
-    b'ClientCheckMgr', b'checkConsistency:', b'checkHook:', b'reportAppList:',
+    b'ClientCheckMgr', b'checkConsistency:', b'checkHook:', b'checkHookWithSeq:', b'reportFileConsistency:fileName:offset:bufferSize:seq:', b'addImage:', b'reportAppList:',
     b'getImageList', b'runningProcesses',
-    b'OnGetNewXmlMsg:Type:MsgWrap:', b'1.0.4',
+    b'OnGetNewXmlMsg:Type:MsgWrap:', b'1.0.5',
     b'SecModuleManager', b'getSecInfo:', b'getSuspiciousProcessModules',
     b'getSuspiciousProcessModulesByDyld', b'getSupiciousModulesBySyscallWithProtection:maxCount:',
     b'SecDataReportUtil', b'onKindaNotify:value:', b'doReportInfo:eventName:', b'checkVpnConnect', b'checkVoipCalling', b'checkScreenRecording',
@@ -28,7 +28,7 @@ REQUIRED = [
     u16('兜底构造异常'), u16('未解析'), u16('getSecInfo 原实现返回'),
     b'rearmHooks', u16('巡检'), u16('重新接管'), u16('透传型钩子不自动重挂'), u16('检测到重入'),
     u16('自检 安全开关返回值'), u16('自检 isProductionSignature'), u16('自检 doReportInfo'),
-    u16('自检 checkConsistency'), u16('与上次相同'), u16('覆盖者='),
+    u16('自检 checkConsistency'), u16('自检 checkHook 拦截探针'), u16('拦截镜像检查'), u16('拦截文件一致性上报'), u16('addImage 过滤注入镜像'), u16('与上次相同'), u16('覆盖者='),
     b'getDeviceName', b'getDeviceModelName', b'getSystemName', b'getSystemVersion',
     b'getSecExtendInfoWithScene:',
 ]

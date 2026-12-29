@@ -6,7 +6,7 @@
 // 找不到的类/方法只记录日志并跳过，保证不同微信版本都不会崩溃。
 // ============================================================================
 
-static const char *const WARGVersionString = "1.0.4";
+static const char *const WARGVersionString = "1.0.5";
 static NSString *const WARGDefaultBundleId = @"com.tencent.xin";
 static NSString *const WARGDefaultDisplayName = @"微信";
 
@@ -15,6 +15,7 @@ static BOOL gSpoofDeviceXml = YES;
 static BOOL gSpoofBundleId = YES;
 static BOOL gBlockConsistency = YES;
 static BOOL gBlockSecReport = YES;
+static BOOL gBlockClientCheck = YES;
 static BOOL gFakeProductionSignature = YES;
 static BOOL gRearmHooks = YES;
 static NSString *gFakeBundleId = nil;
@@ -74,6 +75,7 @@ static void WARGLoadConfig(void) {
         @"spoofBundleId": @YES,
         @"blockConsistency": @YES,
         @"blockSecReport": @YES,
+        @"blockClientCheck": @YES,
         @"fakeProductionSignature": @YES,
         @"rearmHooks": @YES,
         @"fakeBundleId": WARGDefaultBundleId,
@@ -100,12 +102,13 @@ static void WARGLoadConfig(void) {
     gSpoofBundleId = WARGBoolValue(cfg, @"spoofBundleId", YES);
     gBlockConsistency = WARGBoolValue(cfg, @"blockConsistency", YES);
     gBlockSecReport = WARGBoolValue(cfg, @"blockSecReport", YES);
+    gBlockClientCheck = WARGBoolValue(cfg, @"blockClientCheck", YES);
     gFakeProductionSignature = WARGBoolValue(cfg, @"fakeProductionSignature", YES);
     gRearmHooks = WARGBoolValue(cfg, @"rearmHooks", YES);
     gFakeBundleId = WARGStringValue(cfg, @"fakeBundleId", WARGDefaultBundleId);
     gFakeDisplayName = WARGStringValue(cfg, @"fakeDisplayName", WARGDefaultDisplayName);
-    WARGDiagLog(@"配置: spoofDeviceXml=%d spoofBundleId=%d blockConsistency=%d blockSecReport=%d fakeProductionSignature=%d rearmHooks=%d fakeBundleId=%@ fakeDisplayName=%@",
-                gSpoofDeviceXml, gSpoofBundleId, gBlockConsistency, gBlockSecReport,
+    WARGDiagLog(@"配置: spoofDeviceXml=%d spoofBundleId=%d blockConsistency=%d blockSecReport=%d blockClientCheck=%d fakeProductionSignature=%d rearmHooks=%d fakeBundleId=%@ fakeDisplayName=%@",
+                gSpoofDeviceXml, gSpoofBundleId, gBlockConsistency, gBlockSecReport, gBlockClientCheck,
                 gFakeProductionSignature, gRearmHooks, gFakeBundleId, gFakeDisplayName);
 }
 
@@ -516,12 +519,17 @@ static void WARGInstallSecReportHooks(void) {
 // ============================================================================
 // 4) ClientCheckMgr：服务端下发的三项检查
 //    - ClientCheckConsistency（文件 MD5 校验）：直接拦截，仅记录请求内容
-//    - ClientCheckHook（已加载镜像列表）：放行，但过滤掉注入镜像与可疑路径
-//    - ClientCheckGetAppList（进程列表）：放行，但去重 + 过滤可疑进程
+//    - ClientCheckHook（已加载镜像列表）：直接拦截 checkHook: / checkHookWithSeq:
+//      （原始实现会读取 addImage: 缓存的镜像数组并 SHA1 上报，getImageList 过滤不到），
+//      并在 addImage: 入口过滤掉注入镜像，保证缓存数组本身干净
+//    - ClientCheckGetAppList（进程列表）：放行，但经 runningProcesses 去重 + 过滤
 // ============================================================================
 
 static IMP gOrigCheckConsistency = NULL;
 static IMP gOrigCheckHook = NULL;
+static IMP gOrigCheckHookWithSeq = NULL;
+static IMP gOrigReportFileConsistency = NULL;
+static IMP gOrigAddImage = NULL;
 static IMP gOrigReportAppList = NULL;
 static IMP gOrigGetImageList = NULL;
 static IMP gOrigRunningProcesses = NULL;
@@ -659,10 +667,60 @@ static void WARGCheckConsistency(id self, SEL _cmd, id content) {
 }
 
 static void WARGCheckHook(id self, SEL _cmd, id content) {
-    WARGDiagLog(@"放行镜像检查(ClientCheckHook，列表已过滤): %@", WARGTailObject(content, 1400));
+    // 8.0.81 静态分析：checkHook: 会把 sysmsg 里的 seq 交给 checkHookWithSeq:，
+    // 而 checkHookWithSeq: 直接读取 addImage: 在 dyld 回调里缓存下来的原始镜像数组
+    // （不经过 getImageList），拼接成 fileList + SHA1 后通过 InsertOplog 上报。
+    // 我们 hook 的 getImageList 过滤不到这条路径，所以这里必须整条链路拦截。
+    if (gBlockClientCheck) {
+        WARGDiagLog(@"拦截镜像检查(ClientCheckHook): %@", WARGTailObject(content, 1400));
+        return;
+    }
+    WARGDiagLog(@"放行镜像检查(ClientCheckHook): %@", WARGTailObject(content, 1400));
     if (gOrigCheckHook) {
         ((void (*)(id, SEL, id))gOrigCheckHook)(self, _cmd, content);
     }
+}
+
+static void WARGCheckHookWithSeq(id self, SEL _cmd, id seq) {
+    if (gBlockClientCheck) {
+        WARGDiagLog(@"拦截镜像检查(checkHookWithSeq): seq=%@", WARGTailObject(seq, 120));
+        return;
+    }
+    WARGDiagLog(@"放行镜像检查(checkHookWithSeq): seq=%@", WARGTailObject(seq, 120));
+    if (gOrigCheckHookWithSeq) {
+        ((void (*)(id, SEL, id))gOrigCheckHookWithSeq)(self, _cmd, seq);
+    }
+}
+
+static void WARGAddImage(id self, SEL _cmd, const void *arg) {
+    // addImage: 参数是 const char *（dyld 镜像路径），但也做成文本形态防御，
+    // 只处理以 '/' 开头的 C 字符串，避免误伤其它入参。
+    const char *cs = (const char *)arg;
+    if (arg && ((uintptr_t)arg & 1) == 0 && cs && cs[0] == '/') {
+        NSString *p = [NSString stringWithUTF8String:cs];
+        if (p && gBlockClientCheck && WARGIsSuspiciousImagePath(p)) {
+            WARGDiagLog(@"addImage 过滤注入镜像: %@", WARGTail(p, 300));
+            return;
+        }
+    }
+    if (gOrigAddImage) {
+        ((void (*)(id, SEL, const void *))gOrigAddImage)(self, _cmd, arg);
+    }
+}
+
+static void WARGReportFileConsistency(id self, SEL _cmd, id content, id fileName, id offset, id bufferSize, id seq) {
+    if (!gBlockConsistency) {
+        WARGDiagLog(@"放行文件一致性上报: file=%@ offset=%@ size=%@ seq=%@",
+                    WARGTailObject(fileName, 300), WARGTailObject(offset, 40),
+                    WARGTailObject(bufferSize, 40), WARGTailObject(seq, 40));
+        if (gOrigReportFileConsistency) {
+            ((void (*)(id, SEL, id, id, id, id, id))gOrigReportFileConsistency)(self, _cmd, content, fileName, offset, bufferSize, seq);
+        }
+        return;
+    }
+    WARGDiagLog(@"拦截文件一致性上报(reportFileConsistency): file=%@ offset=%@ size=%@ seq=%@",
+                WARGTailObject(fileName, 300), WARGTailObject(offset, 40),
+                WARGTailObject(bufferSize, 40), WARGTailObject(seq, 40));
 }
 
 static void WARGReportAppList(id self, SEL _cmd, id content) {
@@ -681,6 +739,10 @@ static void WARGInstallClientCheckHooks(void) {
     WARGInstall(NO, cls, NSSelectorFromString(@"OnGetNewXmlMsg:Type:MsgWrap:"), (IMP)WARGOnGetNewXmlMsg, &gOrigOnGetNewXmlMsg);
     WARGInstall(NO, cls, NSSelectorFromString(@"checkConsistency:"), (IMP)WARGCheckConsistency, &gOrigCheckConsistency);
     WARGInstall(NO, cls, NSSelectorFromString(@"checkHook:"), (IMP)WARGCheckHook, &gOrigCheckHook);
+    WARGInstall(NO, cls, NSSelectorFromString(@"checkHookWithSeq:"), (IMP)WARGCheckHookWithSeq, &gOrigCheckHookWithSeq);
+    WARGInstall(NO, cls, NSSelectorFromString(@"reportFileConsistency:fileName:offset:bufferSize:seq:"),
+                (IMP)WARGReportFileConsistency, &gOrigReportFileConsistency);
+    WARGInstall(NO, cls, NSSelectorFromString(@"addImage:"), (IMP)WARGAddImage, &gOrigAddImage);
     WARGInstall(NO, cls, NSSelectorFromString(@"reportAppList:"), (IMP)WARGReportAppList, &gOrigReportAppList);
     WARGInstall(NO, cls, NSSelectorFromString(@"getImageList"), (IMP)WARGGetImageList, &gOrigGetImageList);
     WARGInstall(NO, cls, NSSelectorFromString(@"runningProcesses"), (IMP)WARGRunningProcesses, &gOrigRunningProcesses);
@@ -872,6 +934,19 @@ static void WARGRunSelfTest(void) {
                 WARGDiagLog(@"自检 checkConsistency 拦截探针已执行");
             } else {
                 WARGDiagLog(@"自检 checkConsistency 跳过：当前实现=%@", WARGImageOfIMP(cur));
+            }
+        }
+        if (gBlockClientCheck) {
+            Class ccm = NSClassFromString(@"ClientCheckMgr");
+            SEL hsel = NSSelectorFromString(@"checkHook:");
+            Method m = ccm ? class_getInstanceMethod(ccm, hsel) : NULL;
+            IMP cur = m ? method_getImplementation(m) : NULL;
+            if (ccm && cur == (IMP)WARGCheckHook) {
+                id inst = ((id (*)(id, SEL))objc_msgSend)((id)ccm, NSSelectorFromString(@"alloc"));
+                ((void (*)(id, SEL, id))objc_msgSend)(inst, hsel, @"warg_selftest_hook");
+                WARGDiagLog(@"自检 checkHook 拦截探针已执行（本插件拦截，不上报镜像列表）");
+            } else {
+                WARGDiagLog(@"自检 checkHook 跳过：当前实现=%@", WARGImageOfIMP(cur));
             }
         }
     } @catch (NSException *e) {
