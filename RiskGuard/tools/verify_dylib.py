@@ -13,7 +13,7 @@ REQUIRED = [
     b'bundleIdentifier', b'objectForInfoDictionaryKey:',
     b'ClientCheckMgr', b'checkConsistency:', b'checkHook:', b'reportAppList:',
     b'getImageList', b'runningProcesses',
-    b'OnGetNewXmlMsg:Type:MsgWrap:', b'1.0.2',
+    b'OnGetNewXmlMsg:Type:MsgWrap:', b'1.0.3',
     b'SecModuleManager', b'getSecInfo:', b'getSuspiciousProcessModules',
     b'getSuspiciousProcessModulesByDyld', b'getSupiciousModulesBySyscallWithProtection:maxCount:',
     b'SecDataReportUtil', b'onKindaNotify:value:', b'doReportInfo:eventName:', b'checkVpnConnect', b'checkVoipCalling', b'checkScreenRecording',
@@ -26,6 +26,9 @@ REQUIRED = [
     u16('收到安全上报通知'), u16('收到 XML 分发'), u16('自检 getSecInfo'),
     u16('进入 getSecInfo hook'), u16('原实现='), u16('当前实现='), u16('使用兜底净化结果'),
     u16('兜底构造异常'), u16('未解析'), u16('getSecInfo 原实现返回'),
+    b'rearmHooks', u16('巡检'), u16('重新接管'), u16('透传型钩子不自动重挂'), u16('检测到重入'),
+    u16('自检 安全开关返回值'), u16('自检 isProductionSignature'), u16('自检 doReportInfo'),
+    u16('自检 checkConsistency'),
     b'getDeviceName', b'getDeviceModelName', b'getSystemName', b'getSystemVersion',
     b'getSecExtendInfoWithScene:',
 ]

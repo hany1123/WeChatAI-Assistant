@@ -6,7 +6,7 @@
 // 找不到的类/方法只记录日志并跳过，保证不同微信版本都不会崩溃。
 // ============================================================================
 
-static const char *const WARGVersionString = "1.0.2";
+static const char *const WARGVersionString = "1.0.3";
 static NSString *const WARGDefaultBundleId = @"com.tencent.xin";
 static NSString *const WARGDefaultDisplayName = @"微信";
 
@@ -16,6 +16,7 @@ static BOOL gSpoofBundleId = YES;
 static BOOL gBlockConsistency = YES;
 static BOOL gBlockSecReport = YES;
 static BOOL gFakeProductionSignature = YES;
+static BOOL gRearmHooks = YES;
 static NSString *gFakeBundleId = nil;
 static NSString *gFakeDisplayName = nil;
 
@@ -74,6 +75,7 @@ static void WARGLoadConfig(void) {
         @"blockConsistency": @YES,
         @"blockSecReport": @YES,
         @"fakeProductionSignature": @YES,
+        @"rearmHooks": @YES,
         @"fakeBundleId": WARGDefaultBundleId,
         @"fakeDisplayName": WARGDefaultDisplayName,
     };
@@ -99,11 +101,12 @@ static void WARGLoadConfig(void) {
     gBlockConsistency = WARGBoolValue(cfg, @"blockConsistency", YES);
     gBlockSecReport = WARGBoolValue(cfg, @"blockSecReport", YES);
     gFakeProductionSignature = WARGBoolValue(cfg, @"fakeProductionSignature", YES);
+    gRearmHooks = WARGBoolValue(cfg, @"rearmHooks", YES);
     gFakeBundleId = WARGStringValue(cfg, @"fakeBundleId", WARGDefaultBundleId);
     gFakeDisplayName = WARGStringValue(cfg, @"fakeDisplayName", WARGDefaultDisplayName);
-    WARGDiagLog(@"配置: spoofDeviceXml=%d spoofBundleId=%d blockConsistency=%d blockSecReport=%d fakeProductionSignature=%d fakeBundleId=%@ fakeDisplayName=%@",
+    WARGDiagLog(@"配置: spoofDeviceXml=%d spoofBundleId=%d blockConsistency=%d blockSecReport=%d fakeProductionSignature=%d rearmHooks=%d fakeBundleId=%@ fakeDisplayName=%@",
                 gSpoofDeviceXml, gSpoofBundleId, gBlockConsistency, gBlockSecReport,
-                gFakeProductionSignature, gFakeBundleId, gFakeDisplayName);
+                gFakeProductionSignature, gRearmHooks, gFakeBundleId, gFakeDisplayName);
 }
 
 // ============================================================================
@@ -196,20 +199,73 @@ static BOOL WARGInstallOne(BOOL isClass, Class cls, SEL sel, IMP repl, IMP *orig
     return YES;
 }
 
+static id WARGGetSecInfo(id self, SEL _cmd, id scene);
+
+// 已装钩子登记表：用于自检时核对"钩子是否还在位"（是否被其它 dylib 后装覆盖）
+typedef struct {
+    BOOL isClass;
+    Class cls;
+    SEL sel;
+    IMP repl;
+    IMP *origOut;   // NULL 表示常数返回型（不调原实现），非 NULL 为透传型
+} WARGGHookRec;
+
+#define WARG_MAX_HOOKS 48
+static WARGGHookRec gHookRecs[WARG_MAX_HOOKS];
+static int gHookRecCount = 0;
+
 // 优先按 preferClass 指定的方法类型（类方法/实例方法）查找，找不到再试另一种，兼容不同版本
 static BOOL WARGInstall(BOOL preferClass, Class cls, SEL sel, IMP repl, IMP *origOut) {
     gHookAttempted++;
-    if (WARGInstallOne(preferClass, cls, sel, repl, origOut)) {
-        gHookInstalled++;
-        return YES;
+    BOOL usedClass = preferClass;
+    BOOL ok = WARGInstallOne(preferClass, cls, sel, repl, origOut);
+    if (!ok) {
+        usedClass = !preferClass;
+        ok = WARGInstallOne(usedClass, cls, sel, repl, origOut);
     }
-    if (WARGInstallOne(!preferClass, cls, sel, repl, origOut)) {
-        gHookInstalled++;
-        return YES;
+    if (!ok) {
+        WARGDiagLog(@"未找到方法 %@ %@（类 %@），跳过",
+                    preferClass ? @"+" : @"-", NSStringFromSelector(sel), NSStringFromClass(cls));
+        return NO;
     }
-    WARGDiagLog(@"未找到方法 %@ %@（类 %@），跳过",
-                preferClass ? @"+" : @"-", NSStringFromSelector(sel), NSStringFromClass(cls));
-    return NO;
+    gHookInstalled++;
+    if (gHookRecCount < WARG_MAX_HOOKS) {
+        WARGGHookRec *r = &gHookRecs[gHookRecCount++];
+        r->isClass = usedClass;
+        r->cls = cls;
+        r->sel = sel;
+        r->repl = repl;
+        r->origOut = origOut;
+    }
+    return YES;
+}
+
+// 巡检：核对每个已装钩子的当前 IMP 是否仍是本插件；被其它 dylib 覆盖时记录并按开关重新接管。
+// 只对"常数返回型"（不调原实现）和带重入保护的 WARGGetSecInfo 自动重挂，
+// 其余透传型只报告不重挂 —— 覆盖者若把旧 IMP 当原实现保存并回链，重挂会形成调用环。
+static int WARGCheckHooks(const char *tag) {
+    int hijacked = 0;
+    for (int i = 0; i < gHookRecCount; i++) {
+        WARGGHookRec *h = &gHookRecs[i];
+        Method m = h->isClass ? class_getClassMethod(h->cls, h->sel) : class_getInstanceMethod(h->cls, h->sel);
+        IMP cur = m ? method_getImplementation(m) : NULL;
+        if (cur == h->repl) continue;
+        hijacked++;
+        WARGDiagLog(@"巡检[%s] 钩子被覆盖: %c[%@ %@] 当前实现=%@ 本插件=%p",
+                    tag, h->isClass ? '+' : '-', NSStringFromClass(h->cls),
+                    NSStringFromSelector(h->sel), WARGImageOfIMP(cur), (void *)h->repl);
+        if (!gRearmHooks || !m) continue;
+        if (h->origOut == NULL || h->repl == (IMP)WARGGetSecInfo) {
+            BOOL ok = WARGInstallOne(h->isClass, h->cls, h->sel, h->repl, h->origOut);
+            WARGDiagLog(@"巡检[%s] %s重新接管: %c[%@ %@]", tag, ok ? @"已" : @"未能",
+                        h->isClass ? '+' : '-', NSStringFromClass(h->cls), NSStringFromSelector(h->sel));
+        } else {
+            WARGDiagLog(@"巡检[%s] 透传型钩子不自动重挂（避免与覆盖者形成调用环）: %@",
+                        tag, NSStringFromSelector(h->sel));
+        }
+    }
+    if (!hijacked) WARGDiagLog(@"巡检[%s] 全部 %d 个钩子在位", tag, gHookRecCount);
+    return hijacked;
 }
 
 // ============================================================================
@@ -308,7 +364,7 @@ static NSString *WARGFallbackSecInfo(id scene) {
     }
 }
 
-static id WARGGetSecInfo(id self, SEL _cmd, id scene) {
+static id WARGGetSecInfoInner(id self, SEL _cmd, id scene) {
     IMP origImp = gOrigGetSecInfo;
     WARGDiagLog(@"进入 getSecInfo hook: scene=%@ 原实现=%@", WARGTailObject(scene, 80), WARGImageOfIMP(origImp));
     id raw = origImp ? ((id (*)(id, SEL, id))origImp)(self, _cmd, scene) : nil;
@@ -329,6 +385,13 @@ static id WARGGetSecInfo(id self, SEL _cmd, id scene) {
     }
     NSString *s = (NSString *)raw;
     if (s.length == 0) {
+        BOOL hasScene = [scene isKindOfClass:[NSString class]] && [(NSString *)scene length] > 0;
+        if (hasScene) {
+            NSString *fb = WARGFallbackSecInfo(scene);
+            WARGDiagLog(@"getSecInfo 原实现返回空串（非空场景）→ 使用兜底净化结果(len=%lu): %@",
+                        (unsigned long)fb.length, WARGTail(fb, 700));
+            return fb;
+        }
         WARGDiagLog(@"getSecInfo 原实现返回空串 → 原样返回");
         return raw;
     }
@@ -357,6 +420,21 @@ static id WARGGetSecInfo(id self, SEL _cmd, id scene) {
     WARGDiagLog(@"SecInfo 净化: 原=%@", WARGTail(s, 600));
     WARGDiagLog(@"SecInfo 净化: 后=%@", WARGTail(clean, 600));
     return clean;
+}
+
+
+// 重入保护：重挂后若覆盖者的实现把旧 IMP 当原实现回调，会形成 本函数→覆盖者→本函数 的环
+static id WARGGetSecInfo(id self, SEL _cmd, id scene) {
+    static __thread int busy = 0;
+    if (busy > 0) {
+        BOOL hasScene = [scene isKindOfClass:[NSString class]] && [(NSString *)scene length] > 0;
+        WARGDiagLog(@"getSecInfo 检测到重入（原实现链成环）→ 直接返回兜底结果");
+        return hasScene ? WARGFallbackSecInfo(scene) : @"";
+    }
+    busy++;
+    id r = WARGGetSecInfoInner(self, _cmd, scene);
+    busy--;
+    return r;
 }
 
 static void WARGInstallSecInfoHooks(void) {
@@ -707,21 +785,77 @@ static void WARGInstallBundleHooks(void) {
 // ============================================================================
 
 static void WARGRunSelfTest(void) {
+    // ① getSecInfo：当前实现归属 + 净化/兜底输出
     @try {
         Class sec = NSClassFromString(@"SecModuleManager");
         SEL sel = NSSelectorFromString(@"getSecInfo:");
-        if (!sec || ![sec respondsToSelector:sel]) {
+        if (sec && [sec respondsToSelector:sel]) {
+            Method m = class_getClassMethod(sec, sel);
+            IMP cur = m ? method_getImplementation(m) : NULL;
+            WARGDiagLog(@"自检 getSecInfo 当前实现=%@ 本插件=%p 原实现=%p",
+                        WARGImageOfIMP(cur), (void *)WARGGetSecInfo, (void *)gOrigGetSecInfo);
+            if (cur == (IMP)WARGGetSecInfo) {
+                id r = ((id (*)(id, SEL, id))objc_msgSend)((id)sec, sel, @"warg_selftest");
+                WARGDiagLog(@"自检 getSecInfo 返回: %@", WARGTailObject(r, 700));
+            } else {
+                WARGDiagLog(@"自检 getSecInfo 跳过调用：当前实现不是本插件");
+            }
+        } else {
             WARGDiagLog(@"自检 getSecInfo 跳过：类或方法不存在");
-            return;
         }
-        Method m = class_getClassMethod(sec, sel);
-        IMP cur = m ? method_getImplementation(m) : NULL;
-        WARGDiagLog(@"自检 getSecInfo 当前实现=%@ 本插件=%p 原实现=%p",
-                    WARGImageOfIMP(cur), (void *)WARGGetSecInfo, (void *)gOrigGetSecInfo);
-        id r = ((id (*)(id, SEL, id))objc_msgSend)((id)sec, sel, @"warg_selftest");
-        WARGDiagLog(@"自检 getSecInfo 返回: %@", WARGTailObject(r, 700));
     } @catch (NSException *e) {
         WARGDiagLog(@"自检 getSecInfo 异常: %@", e.reason);
+    }
+
+    // ② 环境开关类：应全部返回 0 / 1
+    @try {
+        Class rpt = NSClassFromString(@"SecDataReportUtil");
+        if (rpt) {
+            BOOL vpn = ((BOOL (*)(id, SEL))objc_msgSend)((id)rpt, NSSelectorFromString(@"checkVpnConnect"));
+            BOOL voip = ((BOOL (*)(id, SEL))objc_msgSend)((id)rpt, NSSelectorFromString(@"checkVoipCalling"));
+            BOOL scr = ((BOOL (*)(id, SEL))objc_msgSend)((id)rpt, NSSelectorFromString(@"checkScreenRecording"));
+            WARGDiagLog(@"自检 安全开关返回值: vpn=%d voip=%d screen=%d（期望 0/0/0）", vpn, voip, scr);
+        }
+        Class appu = NSClassFromString(@"CAppUtil");
+        SEL prodSel = NSSelectorFromString(@"isProductionSignature");
+        if (appu && [appu respondsToSelector:prodSel]) {
+            BOOL prod = ((BOOL (*)(id, SEL))objc_msgSend)((id)appu, prodSel);
+            WARGDiagLog(@"自检 isProductionSignature=%d（期望 1）", prod);
+        }
+    } @catch (NSException *e) {
+        WARGDiagLog(@"自检 安全开关异常: %@", e.reason);
+    }
+
+    // ③ 拦截类探针：直接调用被本插件拦截的方法，验证拦截路径生效且不会发网络请求
+    @try {
+        if (gBlockSecReport) {
+            Class rpt = NSClassFromString(@"SecDataReportUtil");
+            SEL dosel = NSSelectorFromString(@"doReportInfo:eventName:");
+            Method m = rpt ? class_getInstanceMethod(rpt, dosel) : NULL;
+            IMP cur = m ? method_getImplementation(m) : NULL;
+            if (rpt && cur == (IMP)WARGDoReportInfo) {
+                id inst = ((id (*)(id, SEL))objc_msgSend)((id)rpt, NSSelectorFromString(@"alloc"));
+                ((void (*)(id, SEL, id, id))objc_msgSend)(inst, dosel, @"warg_selftest_payload", @"warg_selftest_event");
+                WARGDiagLog(@"自检 doReportInfo 拦截探针已执行（本插件拦截，不联网）");
+            } else {
+                WARGDiagLog(@"自检 doReportInfo 跳过：当前实现=%@", WARGImageOfIMP(cur));
+            }
+        }
+        if (gBlockConsistency) {
+            Class ccm = NSClassFromString(@"ClientCheckMgr");
+            SEL csel = NSSelectorFromString(@"checkConsistency:");
+            Method m = ccm ? class_getInstanceMethod(ccm, csel) : NULL;
+            IMP cur = m ? method_getImplementation(m) : NULL;
+            if (ccm && cur == (IMP)WARGCheckConsistency) {
+                id inst = ((id (*)(id, SEL))objc_msgSend)((id)ccm, NSSelectorFromString(@"alloc"));
+                ((void (*)(id, SEL, id))objc_msgSend)(inst, csel, @"warg_selftest_clientcheck");
+                WARGDiagLog(@"自检 checkConsistency 拦截探针已执行");
+            } else {
+                WARGDiagLog(@"自检 checkConsistency 跳过：当前实现=%@", WARGImageOfIMP(cur));
+            }
+        }
+    } @catch (NSException *e) {
+        WARGDiagLog(@"自检 拦截探针异常: %@", e.reason);
     }
 }
 
@@ -758,7 +892,16 @@ __attribute__((constructor)) static void WARGEntry(void) {
         WARGDiagLog(@"钩子安装完成: 成功 %d / 尝试 %d", gHookInstalled, gHookAttempted);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
                        dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            WARGCheckHooks("4s");
             WARGRunSelfTest();
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)),
+                       dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            WARGCheckHooks("15s");
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(45.0 * NSEC_PER_SEC)),
+                       dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            WARGCheckHooks("45s");
         });
     });
 }
