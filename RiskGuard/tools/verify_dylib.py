@@ -13,7 +13,7 @@ REQUIRED = [
     b'bundleIdentifier', b'objectForInfoDictionaryKey:',
     b'ClientCheckMgr', b'checkConsistency:', b'checkHook:', b'reportAppList:',
     b'getImageList', b'runningProcesses',
-    b'OnGetNewXmlMsg:Type:MsgWrap:', b'1.0.3',
+    b'OnGetNewXmlMsg:Type:MsgWrap:', b'1.0.4',
     b'SecModuleManager', b'getSecInfo:', b'getSuspiciousProcessModules',
     b'getSuspiciousProcessModulesByDyld', b'getSupiciousModulesBySyscallWithProtection:maxCount:',
     b'SecDataReportUtil', b'onKindaNotify:value:', b'doReportInfo:eventName:', b'checkVpnConnect', b'checkVoipCalling', b'checkScreenRecording',
@@ -28,7 +28,7 @@ REQUIRED = [
     u16('兜底构造异常'), u16('未解析'), u16('getSecInfo 原实现返回'),
     b'rearmHooks', u16('巡检'), u16('重新接管'), u16('透传型钩子不自动重挂'), u16('检测到重入'),
     u16('自检 安全开关返回值'), u16('自检 isProductionSignature'), u16('自检 doReportInfo'),
-    u16('自检 checkConsistency'),
+    u16('自检 checkConsistency'), u16('与上次相同'), u16('覆盖者='),
     b'getDeviceName', b'getDeviceModelName', b'getSystemName', b'getSystemVersion',
     b'getSecExtendInfoWithScene:',
 ]

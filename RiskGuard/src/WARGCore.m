@@ -6,7 +6,7 @@
 // 找不到的类/方法只记录日志并跳过，保证不同微信版本都不会崩溃。
 // ============================================================================
 
-static const char *const WARGVersionString = "1.0.3";
+static const char *const WARGVersionString = "1.0.4";
 static NSString *const WARGDefaultBundleId = @"com.tencent.xin";
 static NSString *const WARGDefaultDisplayName = @"微信";
 
@@ -186,6 +186,8 @@ static NSString *WARGImageOfIMP(IMP imp) {
     return [NSString stringWithFormat:@"%p(未解析)", (void *)imp];
 }
 
+static BOOL gHookLogQuiet = NO;   // 重挂时置 YES，避免重复打印"已安装 hook"
+
 static BOOL WARGInstallOne(BOOL isClass, Class cls, SEL sel, IMP repl, IMP *origOut) {
     if (!cls || !sel || !repl) return NO;
     Method m = isClass ? class_getClassMethod(cls, sel) : class_getInstanceMethod(cls, sel);
@@ -194,8 +196,10 @@ static BOOL WARGInstallOne(BOOL isClass, Class cls, SEL sel, IMP repl, IMP *orig
     if (orig == repl) return YES;
     if (origOut) *origOut = orig;
     method_setImplementation(m, repl);
-    WARGDiagLog(@"已安装 hook: %c[%@ %@] 原实现=%@", isClass ? '+' : '-',
-                NSStringFromClass(cls), NSStringFromSelector(sel), WARGImageOfIMP(orig));
+    if (!gHookLogQuiet) {
+        WARGDiagLog(@"已安装 hook: %c[%@ %@] 原实现=%@", isClass ? '+' : '-',
+                    NSStringFromClass(cls), NSStringFromSelector(sel), WARGImageOfIMP(orig));
+    }
     return YES;
 }
 
@@ -208,7 +212,9 @@ typedef struct {
     SEL sel;
     IMP repl;
     IMP *origOut;   // NULL 表示常数返回型（不调原实现），非 NULL 为透传型
+    IMP lastHijack; // 上次巡检看到的覆盖者 IMP（用于去重，避免每轮重复刷同一条）
 } WARGGHookRec;
+
 
 #define WARG_MAX_HOOKS 48
 static WARGGHookRec gHookRecs[WARG_MAX_HOOKS];
@@ -236,6 +242,7 @@ static BOOL WARGInstall(BOOL preferClass, Class cls, SEL sel, IMP repl, IMP *ori
         r->sel = sel;
         r->repl = repl;
         r->origOut = origOut;
+        r->lastHijack = NULL;
     }
     return YES;
 }
@@ -244,27 +251,40 @@ static BOOL WARGInstall(BOOL preferClass, Class cls, SEL sel, IMP repl, IMP *ori
 // 只对"常数返回型"（不调原实现）和带重入保护的 WARGGetSecInfo 自动重挂，
 // 其余透传型只报告不重挂 —— 覆盖者若把旧 IMP 当原实现保存并回链，重挂会形成调用环。
 static int WARGCheckHooks(const char *tag) {
-    int hijacked = 0;
+    int hijacked = 0, changed = 0;
     for (int i = 0; i < gHookRecCount; i++) {
         WARGGHookRec *h = &gHookRecs[i];
         Method m = h->isClass ? class_getClassMethod(h->cls, h->sel) : class_getInstanceMethod(h->cls, h->sel);
         IMP cur = m ? method_getImplementation(m) : NULL;
-        if (cur == h->repl) continue;
+        if (cur == h->repl) {
+            h->lastHijack = NULL;
+            continue;
+        }
         hijacked++;
+        if (cur == h->lastHijack) continue;   // 与上一轮相同，不重复刷日志
+        changed++;
         WARGDiagLog(@"巡检[%s] 钩子被覆盖: %c[%@ %@] 当前实现=%@ 本插件=%p",
                     tag, h->isClass ? '+' : '-', NSStringFromClass(h->cls),
                     NSStringFromSelector(h->sel), WARGImageOfIMP(cur), (void *)h->repl);
-        if (!gRearmHooks || !m) continue;
+        if (!gRearmHooks || !m) { h->lastHijack = cur; continue; }
         if (h->origOut == NULL || h->repl == (IMP)WARGGetSecInfo) {
+            gHookLogQuiet = YES;
             BOOL ok = WARGInstallOne(h->isClass, h->cls, h->sel, h->repl, h->origOut);
-            WARGDiagLog(@"巡检[%s] %s重新接管: %c[%@ %@]", tag, ok ? @"已" : @"未能",
-                        h->isClass ? '+' : '-', NSStringFromClass(h->cls), NSStringFromSelector(h->sel));
+            gHookLogQuiet = NO;
+            WARGDiagLog(@"巡检[%s] %@重新接管: %c[%@ %@]（覆盖者=%@）", tag, ok ? @"已" : @"未能",
+                        h->isClass ? '+' : '-', NSStringFromClass(h->cls), NSStringFromSelector(h->sel),
+                        WARGImageOfIMP(cur));
+            h->lastHijack = ok ? NULL : cur;
         } else {
-            WARGDiagLog(@"巡检[%s] 透传型钩子不自动重挂（避免与覆盖者形成调用环）: %@",
-                        tag, NSStringFromSelector(h->sel));
+            WARGDiagLog(@"巡检[%s] 透传型钩子不自动重挂（避免与覆盖者形成调用环）: %@", tag, NSStringFromSelector(h->sel));
+            h->lastHijack = cur;
         }
     }
-    if (!hijacked) WARGDiagLog(@"巡检[%s] 全部 %d 个钩子在位", tag, gHookRecCount);
+    if (!hijacked) {
+        WARGDiagLog(@"巡检[%s] 全部 %d 个钩子在位", tag, gHookRecCount);
+    } else if (!changed) {
+        WARGDiagLog(@"巡检[%s] 仍有 %d 个钩子被其它插件覆盖（与上次相同，已省略明细）", tag, hijacked);
+    }
     return hijacked;
 }
 
