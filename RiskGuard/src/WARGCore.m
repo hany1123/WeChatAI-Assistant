@@ -6,7 +6,7 @@
 // 找不到的类/方法只记录日志并跳过，保证不同微信版本都不会崩溃。
 // ============================================================================
 
-static const char *const WARGVersionString = "1.0.0";
+static const char *const WARGVersionString = "1.0.1";
 static NSString *const WARGDefaultBundleId = @"com.tencent.xin";
 static NSString *const WARGDefaultDisplayName = @"微信";
 
@@ -301,6 +301,15 @@ static void WARGInstallSecInfoHooks(void) {
 // ============================================================================
 
 static IMP gOrigDoReportInfo = NULL;
+static IMP gOrigOnKindaNotify = NULL;
+
+static void WARGOnKindaNotify(id self, SEL _cmd, id name, id value) {
+    WARGDiagLog(@"收到安全上报通知 onKindaNotify: name=%@ value=%@",
+                WARGTailObject(name, 160), WARGTailObject(value, 700));
+    if (gOrigOnKindaNotify) {
+        ((void (*)(id, SEL, id, id))gOrigOnKindaNotify)(self, _cmd, name, value);
+    }
+}
 
 static void WARGDoReportInfo(id self, SEL _cmd, id reportData, id eventName) {
     if (gBlockSecReport) {
@@ -324,6 +333,7 @@ static void WARGInstallSecReportHooks(void) {
     WARGInstall(YES, cls, NSSelectorFromString(@"checkVpnConnect"), (IMP)WARGReturnNO, NULL);
     WARGInstall(YES, cls, NSSelectorFromString(@"checkVoipCalling"), (IMP)WARGReturnNO, NULL);
     WARGInstall(YES, cls, NSSelectorFromString(@"checkScreenRecording"), (IMP)WARGReturnNO, NULL);
+    WARGInstall(NO, cls, NSSelectorFromString(@"onKindaNotify:value:"), (IMP)WARGOnKindaNotify, &gOrigOnKindaNotify);
     WARGInstall(NO, cls, NSSelectorFromString(@"doReportInfo:eventName:"), (IMP)WARGDoReportInfo, &gOrigDoReportInfo);
 }
 
@@ -339,6 +349,7 @@ static IMP gOrigCheckHook = NULL;
 static IMP gOrigReportAppList = NULL;
 static IMP gOrigGetImageList = NULL;
 static IMP gOrigRunningProcesses = NULL;
+static IMP gOrigOnGetNewXmlMsg = NULL;
 
 static NSString *WARGSelfImagePath(void) {
     static NSString *p = nil;
@@ -444,6 +455,22 @@ static id WARGRunningProcesses(id self, SEL _cmd) {
     return keep;
 }
 
+static void WARGOnGetNewXmlMsg(id self, SEL _cmd, void *a1, id a2, id wrap) {
+    NSString *content = nil;
+    @try {
+        SEL sel = NSSelectorFromString(@"m_nsContent");
+        if (wrap && [wrap respondsToSelector:sel]) {
+            id v = ((id (*)(id, SEL))objc_msgSend)(wrap, sel);
+            if ([v isKindOfClass:[NSString class]]) content = (NSString *)v;
+        }
+    } @catch (NSException *e) {}
+    WARGDiagLog(@"收到 XML 分发 OnGetNewXmlMsg: type=%@ content=%@",
+                WARGTailObject(a2, 120), WARGTailObject(content, 900));
+    if (gOrigOnGetNewXmlMsg) {
+        ((void (*)(id, SEL, void *, id, id))gOrigOnGetNewXmlMsg)(self, _cmd, a1, a2, wrap);
+    }
+}
+
 static void WARGCheckConsistency(id self, SEL _cmd, id content) {
     if (!gBlockConsistency) {
         WARGDiagLog(@"放行文件一致性校验: %@", WARGTailObject(content, 800));
@@ -475,6 +502,7 @@ static void WARGInstallClientCheckHooks(void) {
         WARGDiagLog(@"未找到类 ClientCheckMgr，跳过");
         return;
     }
+    WARGInstall(NO, cls, NSSelectorFromString(@"OnGetNewXmlMsg:Type:MsgWrap:"), (IMP)WARGOnGetNewXmlMsg, &gOrigOnGetNewXmlMsg);
     WARGInstall(NO, cls, NSSelectorFromString(@"checkConsistency:"), (IMP)WARGCheckConsistency, &gOrigCheckConsistency);
     WARGInstall(NO, cls, NSSelectorFromString(@"checkHook:"), (IMP)WARGCheckHook, &gOrigCheckHook);
     WARGInstall(NO, cls, NSSelectorFromString(@"reportAppList:"), (IMP)WARGReportAppList, &gOrigReportAppList);
@@ -596,6 +624,26 @@ static void WARGInstallBundleHooks(void) {
 }
 
 // ============================================================================
+// 启动自检：延迟调用一次（已 hook 的）+[SecModuleManager getSecInfo:]，
+// 验证净化逻辑生效，同时确认环境扫描返回为空；不依赖支付/上报事件触发
+// ============================================================================
+
+static void WARGRunSelfTest(void) {
+    @try {
+        Class sec = NSClassFromString(@"SecModuleManager");
+        SEL sel = NSSelectorFromString(@"getSecInfo:");
+        if (!sec || ![sec respondsToSelector:sel]) {
+            WARGDiagLog(@"自检 getSecInfo 跳过：类或方法不存在");
+            return;
+        }
+        id r = ((id (*)(id, SEL, id))objc_msgSend)((id)sec, sel, @"warg_selftest");
+        WARGDiagLog(@"自检 getSecInfo 返回: %@", WARGTailObject(r, 700));
+    } @catch (NSException *e) {
+        WARGDiagLog(@"自检 getSecInfo 异常: %@", e.reason);
+    }
+}
+
+// ============================================================================
 // 入口
 // ============================================================================
 
@@ -626,5 +674,9 @@ __attribute__((constructor)) static void WARGEntry(void) {
         WARGInstallBundleHooks();
 
         WARGDiagLog(@"钩子安装完成: 成功 %d / 尝试 %d", gHookInstalled, gHookAttempted);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
+                       dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            WARGRunSelfTest();
+        });
     });
 }

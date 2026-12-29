@@ -13,15 +13,17 @@ REQUIRED = [
     b'bundleIdentifier', b'objectForInfoDictionaryKey:',
     b'ClientCheckMgr', b'checkConsistency:', b'checkHook:', b'reportAppList:',
     b'getImageList', b'runningProcesses',
+    b'OnGetNewXmlMsg:Type:MsgWrap:', b'1.0.1',
     b'SecModuleManager', b'getSecInfo:', b'getSuspiciousProcessModules',
     b'getSuspiciousProcessModulesByDyld', b'getSupiciousModulesBySyscallWithProtection:maxCount:',
-    b'SecDataReportUtil', b'doReportInfo:eventName:', b'checkVpnConnect', b'checkVoipCalling', b'checkScreenRecording',
+    b'SecDataReportUtil', b'onKindaNotify:value:', b'doReportInfo:eventName:', b'checkVpnConnect', b'checkVoipCalling', b'checkScreenRecording',
     b'DeviceInfo', b'deviceXml', b'isInSimulator', b'CAppUtil', b'isProductionSignature',
     u16('启动 WARiskGuard'), u16('已安装 hook'), u16('拦截文件一致性校验'),
     u16('镜像列表过滤'), u16('进程列表净化'), u16('SecInfo 净化'),
     u16('deviceXml 原值'), u16('deviceXml 伪装后'), u16('拦截安全上报'),
     u16('钩子安装完成'), u16('宿主原始身份'), u16('主包 NSBundle 实际类'),
     u16('未捕获异常'), '致命信号'.encode('utf-8'),
+    u16('收到安全上报通知'), u16('收到 XML 分发'), u16('自检 getSecInfo'),
 ]
 
 def main(path):
