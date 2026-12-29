@@ -159,9 +159,18 @@ REQUIRED = [
     b'willPresentNotification:withCompletionHandler:',
     '密友·已投递通知巡检['.encode('utf-16-le'), '密友·已投递通知['.encode('utf-16-le'),
     '密友·已移除通话类已投递通知'.encode('utf-16-le'), '密友·已投递通知巡检异常'.encode('utf-16-le'),
-    '密友·前台通知['.encode('utf-16-le'), '密友·已拦截前台通话通知'.encode('utf-16-le'),
+    '密友·前台通知['.encode('utf-16-le'), '密友·已拦截前台通知('.encode('utf-16-le'),
     '密友·已 hook 前台通知展示回调'.encode('utf-16-le'),
     '密友·通知未匹配(近期有密友来电)'.encode('utf-16-le'),
+    b'userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:',
+    b'application:didReceiveRemoteNotification:fetchCompletionHandler:',
+    '密友·点击通知'.encode('utf-16-le'), '密友·收到远程推送'.encode('utf-16-le'),
+    '密友·已 hook 点击通知回调'.encode('utf-16-le'), '密友·已 hook 远程推送回调'.encode('utf-16-le'),
+    '密友·已拦截前台通知('.encode('utf-16-le'),
+    '密友·Monoservice消息[processMsg]'.encode('utf-16-le'),
+    '密友·Monoservice消息[processCancelMsg]'.encode('utf-16-le'),
+    '密友·通话消息[VOIPMessageMgr.OnAddMsg]'.encode('utf-16-le'),
+    '密友·已 hook VOIPMessageMgr OnAddMsg:MsgWrap:'.encode('utf-16-le'),
 ]
 
 def main(path):
