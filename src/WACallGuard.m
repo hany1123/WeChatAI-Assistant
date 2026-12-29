@@ -938,6 +938,9 @@ static void WACallCXReportIMP(id self, SEL _cmd, id user, int ofType, id msg, BO
     }
 }
 
+static NSString *WACallProbeText(id obj);
+static BOOL WACallShouldDropLocalNotifText(NSString *probe, NSString *ident, NSString *body, NSString *tag);
+
 static BOOL WACallShouldDropLocalPush(id wrap, BOOL isFromVoipPush) {
     WAConfig *cfg = WAConfig.shared;
     if (!cfg.vaultEnabled) return NO;
@@ -958,6 +961,9 @@ static void WACallLocalPush5IMP(id self, SEL _cmd, id wrap, id identifier, id fi
         BOOL drop = WACallShouldDropLocalPush(wrap, isFromVoipPush);
         NSString *sid = WACallResolveSid(wrap, nil);
         BOOL forceLog = isFromVoipPush || WACallWrapIsVoip(wrap) || (WACallIsHiddenSid(sid) && WACallRecentlyHandledHiddenCall());
+        if (!drop && (WACallRecentlyHandledHiddenCall() || WACallIsHiddenSid(sid))) {
+            drop = WACallShouldDropLocalNotifText(WACallProbeText(wrap), WACallStringVal(identifier), nil, @"showPush5参");
+        }
         if (drop) {
             WACallNoteHiddenCallActive();
             WADiagLog(@"密友·已拦截通话本地推送: 来自=%@ ident=%@ isFromVoipPush=%d",
@@ -979,8 +985,25 @@ static void WACallLocalPush5IMP(id self, SEL _cmd, id wrap, id identifier, id fi
 static void WACallLocalPush4IMP(id self, SEL _cmd, id wrap, id fireDate, BOOL isFromVoipPush) {
     BOOL handled = NO;
     @try {
-        if (WACallShouldDropLocalPush(wrap, isFromVoipPush)) {
-            NSString *sid = WACallResolveSid(wrap, nil);
+        NSString *sid = WACallResolveSid(wrap, nil);
+        BOOL hidden = WACallIsHiddenSid(sid);
+        BOOL recent = WACallRecentlyHandledHiddenCall();
+        BOOL voipWrap = WACallWrapIsVoip(wrap);
+        BOOL drop = WACallShouldDropLocalPush(wrap, isFromVoipPush);
+        NSString *probe = nil;
+        if (!drop && (recent || hidden || isFromVoipPush || voipWrap)) {
+            probe = WACallProbeText(wrap);
+            drop = WACallShouldDropLocalNotifText(probe, nil, nil, @"showPush4参");
+        }
+        if (recent || hidden || isFromVoipPush || voipWrap) {
+            unsigned int mtype = 0;
+            @try { mtype = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (NSException *e) {}
+            NSString *shortProbe = probe.length > 140 ? [[probe substringToIndex:140] stringByAppendingString:@"..."] : (probe ?: @"-");
+            WADiagLog(@"密友·本地推送[4参]: 来自=%@ 密友=%@ isFromVoipPush=%d voipWrap=%d type=%u 拦截=%@ 内容=%@",
+                      sid.length ? sid : @"未知", hidden ? @"是" : @"否", isFromVoipPush ? 1 : 0, voipWrap ? 1 : 0,
+                      mtype, drop ? @"是" : @"否", shortProbe);
+        }
+        if (drop) {
             WACallNoteHiddenCallActive();
             WADiagLog(@"密友·已拦截通话本地推送(4参): 来自=%@ isFromVoipPush=%d",
                       sid.length ? sid : @"未知", isFromVoipPush ? 1 : 0);
@@ -1085,6 +1108,126 @@ static BOOL WACallTextMentionsHidden(NSString *text) {
         if (name.length >= 2 && ![name isEqualToString:sid] && [text rangeOfString:name].location != NSNotFound) return YES;
     }
     return NO;
+}
+
+// 通用探测串：把对象/字典/模型里可读到的字符串与描述拼接起来，用于判断是否提及密友或通话文案
+static NSString *WACallProbeText(id obj) {
+    if (!obj) return @"";
+    if ([obj isKindOfClass:[NSString class]]) return (NSString *)obj;
+    NSMutableString *s = [NSMutableString string];
+    @try {
+        NSString *d = [obj description];
+        if (d.length) [s appendString:d];
+    } @catch (NSException *e) {}
+    NSArray<NSString *> *keys = @[@"identifier", @"title", @"subtitle", @"body", @"userInfo", @"fromUser", @"fromUserName",
+                                  @"category", @"threadIdentifier", @"soundName",
+                                  @"m_nsFromUsr", @"m_nsToUsr", @"m_nsContent", @"m_nsMsgSource", @"m_nsPushContent",
+                                  @"m_nsDesc", @"m_nsUserName", @"m_nsChatName", @"m_nsSender"];
+    for (NSString *k in keys) {
+        id v = WACallKV(obj, k);
+        if (!v) continue;
+        @try {
+            if ([v isKindOfClass:[NSString class]] || [v isKindOfClass:[NSDictionary class]] || [v isKindOfClass:[NSArray class]]) {
+                [s appendFormat:@" %@", v];
+            }
+        } @catch (NSException *e) {}
+    }
+    if (s.length > 20000) s = [[s substringToIndex:20000] mutableCopy];
+    return s;
+}
+
+// 密友来电相关本地通知兜底拦截：通话类且(提及密友 或 处于近期密友来电窗口) → 拦截；
+// 或 近期密友来电窗口内提及密友的本地通知 → 拦截（防止未接/邀请类通知漏出）。
+// 普通密友消息本地通知不在此处理，仍交给 WAConceal 的通知策略（拦截/伪装）。
+static BOOL WACallShouldDropLocalNotifText(NSString *probe, NSString *ident, NSString *body, NSString *tag) {
+    WAConfig *cfg = WAConfig.shared;
+    if (!cfg.vaultEnabled || !cfg.vaultCallHangupEnabled || !probe.length) return NO;
+    BOOL callLike = WACallTextLikeCall(probe);
+    BOOL hiddenHit = WACallTextMentionsHidden(probe);
+    BOOL recent = WACallRecentlyHandledHiddenCall();
+    if (callLike && (hiddenHit || recent)) {
+        WADiagLog(@"密友·已拦截本地通知(%@): ident=%@ body=%@ 依据=%@", tag, ident ?: @"", body ?: @"",
+                  hiddenHit ? @"提及密友" : @"近期密友来电通话类");
+        return YES;
+    }
+    if (hiddenHit && recent) {
+        WADiagLog(@"密友·已拦截本地通知(%@): ident=%@ body=%@ 依据=近期密友来电提及密友", tag, ident ?: @"", body ?: @"");
+        return YES;
+    }
+    if (recent || hiddenHit) {
+        NSString *shortProbe = probe.length > 100 ? [[probe substringToIndex:100] stringByAppendingString:@"..."] : probe;
+        WADiagLog(@"密友·本地通知放行(%@): ident=%@ body=%@ 密友=%@ 通话类=%@ 内容=%@", tag, ident ?: @"", body ?: @"",
+                  hiddenHit ? @"是" : @"否", callLike ? @"是" : @"否", shortProbe);
+    }
+    return NO;
+}
+
+// +[MMLocalNotificationUtil showLocalNotificationWithInfo:]：本地通知公共入口（来电邀请/未接提示最终经此提交）
+static IMP gWACallOrigUtilShowInfo = NULL;
+static void WACallUtilShowInfoIMP(id self, SEL _cmd, id info) {
+    BOOL drop = NO;
+    @try {
+        NSString *probe = WACallProbeText(info);
+        NSString *ident = WACallStringVal(WACallKV(info, @"identifier"));
+        NSString *body = WACallStringVal(WACallKV(info, @"body"));
+        drop = WACallShouldDropLocalNotifText(probe, ident, body, @"MMLocalNotificationUtil.showInfo");
+    } @catch (NSException *e) {
+        WADiagLog(@"密友·本地通知处理异常(showInfo): %@", e.reason);
+    }
+    if (!drop && gWACallOrigUtilShowInfo) {
+        ((void (*)(id, SEL, id))gWACallOrigUtilShowInfo)(self, _cmd, info);
+    }
+}
+
+// +[MMLocalNotificationUtil showLocalNotificationWithIdentifier:category:title:body:soundName:badge:userInfo:date:threadIdentifier:fromUserName:showHeadImage:customHeadImage:]
+static IMP gWACallOrigUtilShowLong = NULL;
+static void WACallUtilShowLongIMP(id self, SEL _cmd, id identifier, id category, id title, id body,
+                                  id soundName, id badge, id userInfo, id date, id threadIdentifier,
+                                  id fromUserName, id showHeadImage, id customHeadImage) {
+    BOOL drop = NO;
+    @try {
+        NSMutableString *probe = [NSMutableString string];
+        NSArray *parts = @[identifier ?: @"", category ?: @"", title ?: @"", body ?: @"", userInfo ?: @"", fromUserName ?: @""];
+        for (id v in parts) {
+            if ([v isKindOfClass:[NSString class]] || [v isKindOfClass:[NSDictionary class]] || [v isKindOfClass:[NSArray class]]) {
+                [probe appendFormat:@" %@", v];
+            }
+        }
+        drop = WACallShouldDropLocalNotifText(probe, WACallStringVal(identifier), WACallStringVal(body), @"MMLocalNotificationUtil.show");
+    } @catch (NSException *e) {
+        WADiagLog(@"密友·本地通知处理异常(show): %@", e.reason);
+    }
+    if (!drop && gWACallOrigUtilShowLong) {
+        ((void (*)(id, SEL, id, id, id, id, id, id, id, id, id, id, id, id))gWACallOrigUtilShowLong)
+            (self, _cmd, identifier, category, title, body, soundName, badge, userInfo, date, threadIdentifier,
+             fromUserName, showHeadImage, customHeadImage);
+    }
+}
+
+// -[MMLocalNotificationMgr OnShowPush:isAlwaysShow:]：本地推送入口（wrap 为消息体）
+static IMP gWACallOrigOnShowPush = NULL;
+static void WACallOnShowPushIMP(id self, SEL _cmd, id wrap, BOOL isAlwaysShow) {
+    BOOL drop = NO;
+    @try {
+        NSString *sid = WACallResolveSid(wrap, nil);
+        BOOL hidden = WACallIsHiddenSid(sid);
+        BOOL recent = WACallRecentlyHandledHiddenCall();
+        NSString *probe = nil;
+        if (recent || hidden) {
+            probe = WACallProbeText(wrap);
+            unsigned int mtype = 0;
+            @try { mtype = [[wrap valueForKey:@"m_uiMessageType"] unsignedIntValue]; } @catch (NSException *e) {}
+            NSString *shortProbe = probe.length > 140 ? [[probe substringToIndex:140] stringByAppendingString:@"..."] : probe;
+            WADiagLog(@"密友·本地推送入口[OnShowPush]: 来自=%@ 密友=%@ type=%u isAlwaysShow=%d 内容=%@",
+                      sid.length ? sid : @"未知", hidden ? @"是" : @"否", mtype, isAlwaysShow ? 1 : 0, shortProbe);
+            drop = WACallShouldDropLocalNotifText(probe, nil, nil, @"OnShowPush");
+        }
+    } @catch (NSException *e) {
+        WADiagLog(@"密友·本地推送入口处理异常: %@", e.reason);
+    }
+    if (!drop && gWACallOrigOnShowPush) {
+        ((void (*)(id, SEL, id, BOOL))gWACallOrigOnShowPush)(self, _cmd, wrap, isAlwaysShow);
+    }
 }
 
 static void WACallWillPresentNotifIMP(id self, SEL _cmd, id center, id notif, id completion) {
@@ -1781,8 +1924,67 @@ static void WACallMsgOnAddMsgWrapIMP(id self, SEL _cmd, id msg, id wrap) {
                 WADiagLog(@"密友·跳过 MMLocalNotificationMgr onReceiveVoIPPushInfo: (enc=%s)", enc ?: "nil");
             }
         }
+        {
+            SEL sel = sel_registerName("OnShowPush:isAlwaysShow:");
+            Method m = class_getInstanceMethod(lnCls, sel);
+            if (m) {
+                const char *enc = method_getTypeEncoding(m);
+                IMP orig = method_getImplementation(m);
+                if (enc && enc[0] == 'v' && orig && orig != (IMP)WACallOnShowPushIMP) {
+                    gWACallOrigOnShowPush = orig;
+                    method_setImplementation(m, (IMP)WACallOnShowPushIMP);
+                    any = YES;
+                    WADiagLog(@"密友·已 hook MMLocalNotificationMgr OnShowPush:isAlwaysShow: enc=%s", enc);
+                } else {
+                    WADiagLog(@"密友·跳过 MMLocalNotificationMgr OnShowPush:isAlwaysShow: (enc=%s)", enc ?: "nil");
+                }
+            } else {
+                WADiagLog(@"密友·MMLocalNotificationMgr 无 OnShowPush:isAlwaysShow:");
+            }
+        }
     } else {
         WADiagLog(@"密友·未找到 MMLocalNotificationMgr（来电本地推送拦截不可用）");
+    }
+    Class lnuCls = objc_getClass("MMLocalNotificationUtil");
+    if (lnuCls) {
+        {
+            SEL sel = sel_registerName("showLocalNotificationWithInfo:");
+            Method m = class_getClassMethod(lnuCls, sel);
+            if (m) {
+                const char *enc = method_getTypeEncoding(m);
+                IMP orig = method_getImplementation(m);
+                if (enc && enc[0] == 'v' && orig && orig != (IMP)WACallUtilShowInfoIMP) {
+                    gWACallOrigUtilShowInfo = orig;
+                    method_setImplementation(m, (IMP)WACallUtilShowInfoIMP);
+                    any = YES;
+                    WADiagLog(@"密友·已 hook MMLocalNotificationUtil showLocalNotificationWithInfo: enc=%s", enc);
+                } else {
+                    WADiagLog(@"密友·跳过 MMLocalNotificationUtil showLocalNotificationWithInfo: (enc=%s)", enc ?: "nil");
+                }
+            } else {
+                WADiagLog(@"密友·MMLocalNotificationUtil 无 showLocalNotificationWithInfo:");
+            }
+        }
+        {
+            SEL sel = sel_registerName("showLocalNotificationWithIdentifier:category:title:body:soundName:badge:userInfo:date:threadIdentifier:fromUserName:showHeadImage:customHeadImage:");
+            Method m = class_getClassMethod(lnuCls, sel);
+            if (m) {
+                const char *enc = method_getTypeEncoding(m);
+                IMP orig = method_getImplementation(m);
+                if (enc && enc[0] == 'v' && orig && orig != (IMP)WACallUtilShowLongIMP) {
+                    gWACallOrigUtilShowLong = orig;
+                    method_setImplementation(m, (IMP)WACallUtilShowLongIMP);
+                    any = YES;
+                    WADiagLog(@"密友·已 hook MMLocalNotificationUtil showLocalNotificationWithIdentifier:... enc=%s", enc);
+                } else {
+                    WADiagLog(@"密友·跳过 MMLocalNotificationUtil showLocalNotificationWithIdentifier:... (enc=%s)", enc ?: "nil");
+                }
+            } else {
+                WADiagLog(@"密友·MMLocalNotificationUtil 无 showLocalNotificationWithIdentifier:...（长参）");
+            }
+        }
+    } else {
+        WADiagLog(@"密友·未找到 MMLocalNotificationUtil（本地通知兜底不可用）");
     }
 
     // 通知代理（UNUserNotificationCenter.delegate / App delegate）初始化晚于插件构造，延迟重试安装

@@ -171,6 +171,19 @@ REQUIRED = [
     '密友·Monoservice消息[processCancelMsg]'.encode('utf-16-le'),
     '密友·通话消息[VOIPMessageMgr.OnAddMsg]'.encode('utf-16-le'),
     '密友·已 hook VOIPMessageMgr OnAddMsg:MsgWrap:'.encode('utf-16-le'),
+    b'showLocalNotificationWithInfo:',
+    b'showLocalNotificationWithIdentifier:category:title:body:soundName:badge:userInfo:date:threadIdentifier:fromUserName:showHeadImage:customHeadImage:',
+    b'OnShowPush:isAlwaysShow:',
+    '密友·已拦截本地通知('.encode('utf-16-le'), '密友·本地通知放行('.encode('utf-16-le'),
+    '密友·本地通知处理异常(showInfo):'.encode('utf-16-le'), '密友·本地通知处理异常(show):'.encode('utf-16-le'),
+    '密友·已 hook MMLocalNotificationMgr OnShowPush:isAlwaysShow:'.encode('utf-16-le'),
+    '密友·跳过 MMLocalNotificationMgr OnShowPush:isAlwaysShow:'.encode('utf-16-le'),
+    '密友·已 hook MMLocalNotificationUtil showLocalNotificationWithInfo:'.encode('utf-16-le'),
+    '密友·跳过 MMLocalNotificationUtil showLocalNotificationWithInfo:'.encode('utf-16-le'),
+    '密友·已 hook MMLocalNotificationUtil showLocalNotificationWithIdentifier:...'.encode('utf-16-le'),
+    '密友·跳过 MMLocalNotificationUtil showLocalNotificationWithIdentifier:...'.encode('utf-16-le'),
+    '密友·未找到 MMLocalNotificationUtil（本地通知兜底不可用）'.encode('utf-16-le'),
+    '密友·本地推送[4参]:'.encode('utf-16-le'), '密友·本地推送入口[OnShowPush]:'.encode('utf-16-le'),
 ]
 
 def main(path):
