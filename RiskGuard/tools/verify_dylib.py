@@ -13,7 +13,7 @@ REQUIRED = [
     b'bundleIdentifier', b'objectForInfoDictionaryKey:',
     b'ClientCheckMgr', b'checkConsistency:', b'checkHook:', b'checkHookWithSeq:', b'reportFileConsistency:fileName:offset:bufferSize:seq:', b'addImage:', b'reportAppList:',
     b'getImageList', b'runningProcesses',
-    b'OnGetNewXmlMsg:Type:MsgWrap:', b'1.0.6', b'blockGogwcs',
+    b'OnGetNewXmlMsg:Type:MsgWrap:', b'1.0.7', b'blockGogwcs',
     b'MMClientCacheManager', b'reportExtInfo:', b'doSSReport:isBasic:', b'doDReport',
     b'doSSReportForPayCheckoutCounter', b'onManulLoginOK', b'onNewRegOK',
     b'doGetSecInfo', b'suspiciousModules', b'suspiciousPathKeywords',
@@ -37,6 +37,9 @@ REQUIRED = [
     u16('自检 checkConsistency'), u16('自检 checkHook 拦截探针'), u16('拦截镜像检查'), u16('拦截文件一致性上报'), u16('addImage 过滤注入镜像'), u16('与上次相同'), u16('覆盖者='),
     b'getDeviceName', b'getDeviceModelName', b'getSystemName', b'getSystemVersion',
     b'getSecExtendInfoWithScene:',
+    b'WCTuringMgr', b'reportHumenRecord', b'reportOwnerRecord', b'onAuthOK', b'onServiceInit',
+    b'WARGInstallTuringHooks', b'WARTuringReportHumen', b'WARTuringReportOwner',
+    u16('WCTuring 观测'), u16('自检 Turing'), u16('透传不拦截'),
 ]
 
 def main(path):

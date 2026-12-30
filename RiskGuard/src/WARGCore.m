@@ -6,7 +6,7 @@
 // 找不到的类/方法只记录日志并跳过，保证不同微信版本都不会崩溃。
 // ============================================================================
 
-static const char *const WARGVersionString = "1.0.6";
+static const char *const WARGVersionString = "1.0.7";
 static NSString *const WARGDefaultBundleId = @"com.tencent.xin";
 static NSString *const WARGDefaultDisplayName = @"微信";
 
@@ -1042,6 +1042,68 @@ static void WARGInstallGogwcsHooks(void) {
 }
 
 // ============================================================================
+// 10) WCTuringMgr：Turing / tcheck 人机校验记录上报 —— 仅观测（透传不拦截）
+//     - reportHumenRecord / reportOwnerRecord：读 com.tencent.xin.tcheck 的 lrts 时间闸门
+//       （隔 0x3840 秒才报一次），带 idfv/UUID 调 CGI 的人机记录上报
+//     - onServiceInit / onAuthOK：turing 服务生命周期节点
+//     它不是越狱检测项，直接拦截可能让服务端人机校验记录缺失反而异常，
+//     所以这里只记日志、原样调用原实现（返回值也原样带回）。
+// ============================================================================
+
+static IMP gOrigTuringOnServiceInit = NULL;
+static IMP gOrigTuringOnAuthOK = NULL;
+static IMP gOrigTuringReportHumen = NULL;
+static IMP gOrigTuringReportOwner = NULL;
+
+static uintptr_t WARTuringOnServiceInit(id self, SEL _cmd) {
+    WARGDiagLog(@"WCTuring 观测: onServiceInit 触发（仅记录，透传）");
+    uintptr_t r = 0;
+    if (gOrigTuringOnServiceInit) {
+        r = ((uintptr_t (*)(id, SEL))gOrigTuringOnServiceInit)(self, _cmd);
+    }
+    return r;
+}
+
+static uintptr_t WARTuringOnAuthOK(id self, SEL _cmd) {
+    WARGDiagLog(@"WCTuring 观测: onAuthOK 触发（仅记录，透传）");
+    uintptr_t r = 0;
+    if (gOrigTuringOnAuthOK) {
+        r = ((uintptr_t (*)(id, SEL))gOrigTuringOnAuthOK)(self, _cmd);
+    }
+    return r;
+}
+
+static uintptr_t WARTuringReportHumen(id self, SEL _cmd) {
+    WARGDiagLog(@"WCTuring 观测: reportHumenRecord 触发（仅记录，透传不拦截）");
+    uintptr_t r = 0;
+    if (gOrigTuringReportHumen) {
+        r = ((uintptr_t (*)(id, SEL))gOrigTuringReportHumen)(self, _cmd);
+    }
+    return r;
+}
+
+static uintptr_t WARTuringReportOwner(id self, SEL _cmd) {
+    WARGDiagLog(@"WCTuring 观测: reportOwnerRecord 触发（仅记录，透传不拦截）");
+    uintptr_t r = 0;
+    if (gOrigTuringReportOwner) {
+        r = ((uintptr_t (*)(id, SEL))gOrigTuringReportOwner)(self, _cmd);
+    }
+    return r;
+}
+
+static void WARGInstallTuringHooks(void) {
+    Class cls = NSClassFromString(@"WCTuringMgr");
+    if (!cls) {
+        WARGDiagLog(@"未找到类 WCTuringMgr，跳过");
+        return;
+    }
+    WARGInstall(NO, cls, NSSelectorFromString(@"onServiceInit"), (IMP)WARTuringOnServiceInit, &gOrigTuringOnServiceInit);
+    WARGInstall(NO, cls, NSSelectorFromString(@"onAuthOK"), (IMP)WARTuringOnAuthOK, &gOrigTuringOnAuthOK);
+    WARGInstall(NO, cls, NSSelectorFromString(@"reportHumenRecord"), (IMP)WARTuringReportHumen, &gOrigTuringReportHumen);
+    WARGInstall(NO, cls, NSSelectorFromString(@"reportOwnerRecord"), (IMP)WARTuringReportOwner, &gOrigTuringReportOwner);
+}
+
+// ============================================================================
 // 启动自检：延迟调用一次（已 hook 的）+[SecModuleManager getSecInfo:]，// 验证净化逻辑生效，同时确认环境扫描返回为空；不依赖支付/上报事件触发
 // ============================================================================
 
@@ -1173,6 +1235,25 @@ static void WARGRunSelfTest(void) {
     } @catch (NSException *e) {
         WARGDiagLog(@"自检 GOGWCS 探针异常: %@", e.reason);
     }
+
+    // ⑥ Turing 观测钩子是否在位
+    @try {
+        Class tm = NSClassFromString(@"WCTuringMgr");
+        int n = 0;
+        if (tm) {
+            IMP reps[4] = {(IMP)WARTuringOnServiceInit, (IMP)WARTuringOnAuthOK,
+                           (IMP)WARTuringReportHumen, (IMP)WARTuringReportOwner};
+            SEL sels[4] = {NSSelectorFromString(@"onServiceInit"), NSSelectorFromString(@"onAuthOK"),
+                           NSSelectorFromString(@"reportHumenRecord"), NSSelectorFromString(@"reportOwnerRecord")};
+            for (int i = 0; i < 4; i++) {
+                Method m = class_getInstanceMethod(tm, sels[i]);
+                if (m && method_getImplementation(m) == reps[i]) n++;
+            }
+        }
+        WARGDiagLog(@"自检 Turing 观测钩子=%d/4（期望 4）", n);
+    } @catch (NSException *e) {
+        WARGDiagLog(@"自检 Turing 探针异常: %@", e.reason);
+    }
 }
 
 // ============================================================================
@@ -1206,6 +1287,7 @@ __attribute__((constructor)) static void WARGEntry(void) {
         WARGInstallBundleHooks();
         WARGInstallPayHooks();
         WARGInstallGogwcsHooks();
+        WARGInstallTuringHooks();
 
         WARGDiagLog(@"钩子安装完成: 成功 %d / 尝试 %d", gHookInstalled, gHookAttempted);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
