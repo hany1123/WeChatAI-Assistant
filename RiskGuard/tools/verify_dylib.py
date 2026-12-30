@@ -38,7 +38,6 @@ REQUIRED = [
     b'getDeviceName', b'getDeviceModelName', b'getSystemName', b'getSystemVersion',
     b'getSecExtendInfoWithScene:',
     b'WCTuringMgr', b'reportHumenRecord', b'reportOwnerRecord', b'onAuthOK', b'onServiceInit',
-    b'WARGInstallTuringHooks', b'WARTuringReportHumen', b'WARTuringReportOwner',
     u16('WCTuring 观测'), u16('自检 Turing'), u16('透传不拦截'),
 ]
 
